@@ -12,7 +12,7 @@ import exporters
 import lammps_io
 import logkit as L
 from defect_angles import normalize_angle_range, sw_direction, sw_tag
-from geometry_mode import geometry_mode, uses_density_only_5775
+from geometry_mode import density_suffix, fixed_length_sw_line, geometry_mode, uses_density_only_5775
 
 
 def multi_defects_ele(tube, coords, type_list, seed=None, SW_direct="random"):
@@ -56,7 +56,7 @@ def multi_defects_ele(tube, coords, type_list, seed=None, SW_direct="random"):
     return new_tube, defect_log
 
 
-def density_only_5775_defects(tube, coords, indices, seed, SW_direct="random"):
+def apply_5775_at_anchors(tube, coords, indices, seed, SW_direct="random"):
     if not indices:
         return tube.copy(), []
 
@@ -208,27 +208,29 @@ def far_enough_from_existing(candidate, existing_coords, min_sep, axial_period=N
     return True
 
 
-def equidistant_defect_coords(tube, count, length, angle_range, edge_margin, min_sep, seed):
+def equidistant_defect_coords(tube, count, length, angle_range, edge_margin, min_sep, seed,
+                              *, z_start=0.0, periodic_z=True):
     """Snap the interior division points to carbon sites near a common azimuth."""
     if count == 0:
         return [], []
     start, end = normalize_angle_range(angle_range)
     cyl = cnt_geometry.tube_to_cyl(tube)
     theta, z = cyl["theta"], cyl["z"]
-    allowed = (tube.numbers == 6) & (z >= edge_margin) & (z <= length - edge_margin)
+    allowed = ((tube.numbers == 6) & (z >= z_start + edge_margin)
+               & (z <= z_start + length - edge_margin))
     if end - start < 360:
         allowed &= (np.rad2deg(theta) - start) % 360 <= end - start
     if count > np.count_nonzero(allowed):
         raise ValueError(f"角度和边距范围内可用的碳位点不足 {count} 个")
 
     step = length / (count + 1)
-    targets = step * np.arange(1, count + 1)
+    targets = z_start + step * np.arange(1, count + 1)
     groups = []
     for target in targets:
         dz = np.abs(z - target)
         # Give each division point its own axial interval. Prefer sites within
         # one C–C bond of the ideal z, or the nearest layer in a sparse sector.
-        sites = np.flatnonzero(allowed & (dz <= step / 2))
+        sites = np.flatnonzero(allowed if count == 1 else allowed & (dz <= step / 2))
         if not len(sites):
             raise ValueError(f"等分点 z={target:.4f} Å 附近没有满足角度和边距的碳位点")
         cutoff = max(1.42, dz[sites].min()) + 1e-9
@@ -240,9 +242,10 @@ def equidistant_defect_coords(tube, count, length, angle_range, edge_margin, min
         chosen = [first]
         for sites, target in zip(groups[1:], targets[1:]):
             for prev in reversed(chosen):
-                # Axial minimum image includes the two ends of the supercell.
                 dz = np.abs(z[sites] - z[prev])
-                dz = np.minimum(dz, length - dz)
+                # Only a free scattering supercell joins its two ends.
+                if periodic_z:
+                    dz = np.minimum(dz, length - dz)
                 arc = cnt_geometry.R0 * cnt_geometry.wrap_to_pi(theta[sites] - theta[prev])
                 sites = sites[arc**2 + dz**2 >= min_sep**2 - 1e-10]
             if not len(sites):
@@ -328,7 +331,7 @@ def main_assemble(config):
 def main():
     config = load_config()
     scattering_only = geometry_mode(config) == "scattering_only"
-    if scattering_only and "defect_density" in config:
+    if "defect_density" in config:
         from batch_config import resolve_scattering_config
         config = resolve_scattering_config(config)
     if config.get("structure_mode") == "assemble":
@@ -407,17 +410,23 @@ def main():
     edge_margin = 1.42
 
     angle_range = config.get("defect_angle_range_deg", [0, 360])
-    layout = config.get("defect_layout") if scattering_only else None
-    if layout == "equidistant":
+    layout = config.get("defect_layout")
+    fixed_line = fixed_length_sw_line(config)
+    equidistant = fixed_line or layout == "equidistant"
+    # The nominal defect region excludes both leads and the full buffers,
+    # including any buffer cells released for relaxation.
+    z_start = 0.0 if scattering_only else cnt_geometry.fixed_pl_per_side(m, n, buffer_pl) * l_PL * T
+    if equidistant:
         defects_coord_ind, pristine_indices = equidistant_defect_coords(
             tube, N, l_def * T, angle_range, edge_margin, min_defect_sep, seed,
+            z_start=z_start, periodic_z=scattering_only,
         )
     else:
         defects_coord_ind, pristine_indices = generate_defect_coords(
             tube, N, T, l_PL, l_def, m, n, min_sep=min_defect_sep,
             edge_margin=edge_margin, seed=seed, buffer_pl=buffer_pl,
             defect_angle_range_deg=angle_range, scattering_only=scattering_only,
-            axial_period=l_def * T if layout == "random" else None,
+            axial_period=l_def * T if scattering_only and layout == "random" else None,
         )
 
     density = len(defects_coord_ind) / (l_def * T)
@@ -447,9 +456,9 @@ def main():
     if "5775" in type_list:
         L.info(f"5775 方向 SW_direct: {direction}")
 
-    if uses_density_only_5775(config):
-        L.info(f"5775 布点 SW_line: {layout == 'equidistant'}")
-        tube_multi_defects, defect_log = density_only_5775_defects(
+    if fixed_line or uses_density_only_5775(config):
+        L.info(f"5775 布点 SW_line: {equidistant}")
+        tube_multi_defects, defect_log = apply_5775_at_anchors(
             tube, defects_coord_ind, pristine_indices, seed, SW_direct=direction,
         )
     else:
@@ -467,14 +476,15 @@ def main():
             f"z={item['z']: .6f}"
         )
 
-    type_name = "_".join(type_list) + sw_tag(direction)
+    type_name = "_".join(type_list) + sw_tag(direction, fixed_line)
     folder_name = (
         f"{type_name}"
         f"_L{l_def:03d}"
         f"_{density:.4f}A-1"
     )
-    if layout in ("random", "equidistant"):
-        folder_name += f"_{layout}_{config['target_defect_density_A_inv']}"
+    if layout and config.get("uc_sha256"):
+        folder_name += f"_UC{config['uc_sha256'][:12]}"
+    folder_name += density_suffix(layout, config.get("target_defect_density_A_inv"), scattering_only)
 
     structures = {
         folder_name: tube_multi_defects,
@@ -534,11 +544,16 @@ def main():
     if scattering_only:
         defects_meta["geometry_mode"] = "scattering_only"
     if layout in ("random", "equidistant"):
-        defects_meta.update(defect_layout=layout, l_def=l_def, length_angstrom=l_def * T)
-    if uses_density_only_5775(config):
-        defects_meta["SW_line"] = layout == "equidistant"
-    if layout == "equidistant":
-        defects_meta["target_z_angstrom"] = [i * l_def * T / (N + 1) for i in range(1, N + 1)]
+        defects_meta["defect_layout"] = layout
+    if fixed_line or layout in ("random", "equidistant"):
+        defects_meta.update(l_def=l_def, length_angstrom=l_def * T)
+    if set(type_list) == {"5775"}:
+        defects_meta["SW_line"] = equidistant
+    if equidistant:
+        defects_meta["z_start_angstrom"] = z_start
+        defects_meta["target_z_angstrom"] = [
+            z_start + i * l_def * T / (N + 1) for i in range(1, N + 1)
+        ]
     with open(defects_json_path, "w", encoding="utf-8") as f:
         json.dump(defects_meta, f, indent=2, ensure_ascii=False)
     L.info(f"defects.json -> {defects_json_path}")

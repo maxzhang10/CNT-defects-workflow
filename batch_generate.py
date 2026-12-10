@@ -43,7 +43,7 @@ import batch_config as bc
 import cnt_geometry
 import negf_provenance
 from defect_angles import sw_direction, sw_tag
-from geometry_mode import uses_density_only_5775
+from geometry_mode import density_suffix, fixed_length_sw_line, uses_density_only_5775
 
 
 class ProgressRecorder:
@@ -80,7 +80,7 @@ class ProgressRecorder:
                 f.write(line)
 
 
-def make_folder_name(structures, l_def, density, uc_sha256=None, SW_direct="random"):
+def make_folder_name(structures, l_def, density, uc_sha256=None, SW_direct="random", SW_line=False):
     """
     生成与 ele_multi_defects_ele.py 完全一致的目录名。
 
@@ -96,7 +96,7 @@ def make_folder_name(structures, l_def, density, uc_sha256=None, SW_direct="rand
     )
 
     name = (
-        f"{type_name}{sw_tag(SW_direct)}"
+        f"{type_name}{sw_tag(SW_direct, SW_line)}"
         f"_L{int(l_def):03d}"
         f"_{float(density):.4f}A-1"
     )
@@ -154,7 +154,9 @@ def build_tasks(batch, base_root):
             )
             defect_count_mode = cfg.get("defect_count_mode", "same_count")
             structures = cfg["structures"]
-            direction = sw_direction({**template, **cfg})
+            settings = {**template, **cfg}
+            direction = sw_direction(settings)
+            fixed_line = fixed_length_sw_line(settings)
             replicas = cfg["replicas"]
 
             # 必须使用与结构生成脚本相同的 geo_info，
@@ -203,9 +205,10 @@ def build_tasks(batch, base_root):
                 density=configuration_density,
                 uc_sha256=cfg.get("uc_sha256"),
                 SW_direct=direction,
+                SW_line=fixed_line,
             )
-            if cfg.get("defect_layout") in ("random", "equidistant"):
-                folder_name += f"_{cfg['defect_layout']}_{target_density}"
+            folder_name += density_suffix(cfg.get("defect_layout"), target_density,
+                                          batch.get("geometry_mode") == "scattering_only")
 
             # 每个 replica 使用独立的缺陷结构 seed，
             # 实现缺陷位置的随机采样。
@@ -295,7 +298,7 @@ def build_tasks(batch, base_root):
                     "ensemble_actual_density": ensemble_actual_density,
                     "structures": structures,
                     "SW_direct": direction,
-                    "SW_line": cfg.get("SW_line", False),
+                    "SW_line": settings.get("SW_line", False) if set(structures) == {"5775"} else False,
                     "density": configuration_density,
                     "folder_name": folder_name,
                     "replica": replica,
@@ -408,15 +411,15 @@ def make_task_config(task, batch):
     config.pop("SW_line", None)
     if task.get("SW_direct", "random") != "random":
         config["SW_direct"] = task["SW_direct"]
+    if task.get("SW_line") or task.get("defect_layout") == "random":
+        config["SW_line"] = task["SW_line"]
 
     # 缺省模式沿用旧配置格式，历史 replica 可以继续断点续跑。
     if batch.get("geometry_mode") == "scattering_only":
         config["geometry_mode"] = "scattering_only"
-        if task.get("defect_layout") in ("random", "equidistant"):
-            config["defect_layout"] = task["defect_layout"]
-            config["target_defect_density_A_inv"] = task["target_defect_density"]
-            if set(task["structures"]) == {"5775"}:
-                config["SW_line"] = task["SW_line"]
+    if task.get("defect_layout") in ("random", "equidistant"):
+        config["defect_layout"] = task["defect_layout"]
+        config["target_defect_density_A_inv"] = task["target_defect_density"]
 
     # conductance_options.mu 只写入字符串标签（非数值）：
     #   fermi          -> ["Ef"]      （以费米能级为化学势）

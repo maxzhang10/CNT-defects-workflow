@@ -136,9 +136,24 @@ def build_tasks(
     # stage 目录已由 load_cnt_geometry 加入 sys.path。
     import batch_config as bc
     from defect_angles import sw_direction, sw_tag
+    from geometry_mode import density_suffix, fixed_length_sw_line
 
-    for cfg in CHIRAL_CONFIGS:
-        direction = sw_direction({**TEMPLATE, **cfg})
+    for index, cfg in enumerate(CHIRAL_CONFIGS):
+        layout = None
+        auto_density = None
+        if "defect_density" in cfg and "l_def" not in cfg and "length_angstrom" not in cfg:
+            resolved = bc.validate_config_entry(
+                dict(cfg, replicas=lammps_repeats), index, Path(__file__).resolve(),
+                default_uc_file=TEMPLATE.get("uc_file"), default_sw_line=TEMPLATE.get("SW_line", False),
+            )
+            layout = resolved["defect_layout"]
+            auto_density = resolved["_resolution"]["defect_density"]
+            cfg = dict(cfg, l_def=resolved["l_def"], N_defects=resolved["N_defects"],
+                       defect_layout=layout, defect_count_mode="same_count")
+            cfg.pop("defect_density")
+        settings = {**TEMPLATE, **cfg}
+        direction = sw_direction(settings)
+        fixed_line = fixed_length_sw_line(settings)
         conductance_mode = bc.conductance_mode_for_chirality(cfg["m"], cfg["n"])
         save_self_energy = cfg.get(
             "save_self_energy", TEMPLATE["save_self_energy"]
@@ -291,8 +306,9 @@ def build_tasks(
                 l_def=l_def,
                 density=configuration_density,
                 uc_sha256=uc_sha256,
-                sw_suffix=sw_tag(direction),
+                sw_suffix=sw_tag(direction, fixed_line),
             )
+            folder_name += density_suffix(layout, auto_density, scattering_only=False)
 
             # 每个 replica 使用独立的缺陷结构 seed，
             # 实现缺陷位置的随机采样。
@@ -358,13 +374,15 @@ def build_tasks(
                     "uc_file": uc_file,
                     "uc_sha256": uc_sha256,
                     "defect_count_mode": defect_count_mode,
-                    "target_defect_density": target_density,
+                    "target_defect_density": auto_density if layout else target_density,
+                    "defect_layout": layout,
                     "expected_defects_per_replica": expected_defects,
                     "actual_density": actual_density,
                     "ensemble_total_defects": ensemble_total_defects,
                     "ensemble_actual_density": ensemble_actual_density,
                     "structures": structures,
                     "SW_direct": direction,
+                    "SW_line": fixed_line or (layout == "equidistant" and set(structures) == {"5775"}),
                     "density": configuration_density,
                     "folder_name": folder_name,
                     "replica": replica,
@@ -396,6 +414,11 @@ def make_task_config(task):
     """
     config = copy.deepcopy(TEMPLATE)
     config.pop("SW_direct", None)
+    config.pop("SW_line", None)
+    if task.get("defect_layout"):
+        config["defect_layout"] = task["defect_layout"]
+    if task.get("SW_line") or task.get("defect_layout") == "random":
+        config["SW_line"] = task["SW_line"]
     if task.get("SW_direct", "random") != "random":
         config["SW_direct"] = task["SW_direct"]
 

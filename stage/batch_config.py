@@ -45,7 +45,8 @@ batch.json —— 简单配置、工具生成时使用：
 
 Plan B：长度 + 缺陷密度（替代手写 l_def / N_defects）
 ------------------------------------------------------
-每个 config 的两个维度可以分别二选一（同维度两个都写或都不写即报错）：
+带电极和纯散射区都可仅填 defect_density，按 ±20% 容差先选最少缺陷数，
+再选最短整数原胞长度。密度只计中间缺陷区。指定长度时，两个维度分别二选一：
 
     长度维度：l_def（UC 数）        或 length_angstrom（目标散射区长度/Å）
     缺陷维度：N_defects（缺陷数）   或 defect_density（目标缺陷密度/Å⁻¹）
@@ -260,11 +261,14 @@ def scattering_dimensions(density, uc):
 
 
 def resolve_scattering_config(config):
-    """Resolve a density-only single-run JSON using the same rule as a batch."""
+    """Resolve the defect region before adding optional leads and buffers."""
+    if config.get("structure_mode", "defects") != "defects":
+        return config
     if 'defect_density' not in config or 'l_def' in config or 'length_angstrom' in config:
         return config
-    if geometry_mode(config) != 'scattering_only' or 'N_defects' in config:
-        raise ValueError("仅给 defect_density 时需要 scattering_only，并应省略 N_defects")
+    geometry_mode(config)
+    if 'N_defects' in config:
+        raise ValueError("仅给 defect_density 时应省略 N_defects")
     if config.get('defect_count_mode') == 'balanced_count':
         raise ValueError("自动长度模式要求每个 replica 独立满足目标浓度，请使用 same_count")
     density = _target_density(config['defect_density'], 'defect_density', 'config')
@@ -386,7 +390,7 @@ def validate_config_entry(
     path,
     default_defect_count_mode="same_count",
     default_uc_file=None,
-    scattering_only=False,
+    scattering_only=False,  # Kept for existing callers. Both geometries now support automatic length.
     default_sw_line=False,
 ):
     """校验单个物理配置条目，返回补齐 chirality 后的新 dict。"""
@@ -419,11 +423,10 @@ def validate_config_entry(
         )
     m, n = chirality
 
-    # Plan B：长度维度 l_def / length_angstrom 二选一，
-    # 缺陷维度 N_defects / defect_density 二选一，可跨维度混搭。
+    # 仅填密度时自动选择缺陷区长度，电极与缓冲区不计入密度。
     has_l_def = "l_def" in entry
     has_length = "length_angstrom" in entry
-    auto_length = scattering_only and "defect_density" in entry and not (has_l_def or has_length)
+    auto_length = "defect_density" in entry and not (has_l_def or has_length)
     if has_l_def == has_length and not auto_length:
         _fail(
             path,
@@ -568,14 +571,14 @@ def validate_config_entry(
     sw_line = _require_bool(entry.get("SW_line", default_sw_line), f"configs[{index}].SW_line", path)
     if auto_length:
         out["defect_layout"] = density_layout(structures, sw_line)
-        if set(structures) == {"5775"}:
-            out["SW_line"] = sw_line
+    if set(structures) == {"5775"}:
+        out["SW_line"] = sw_line
     if "e_fermi" in entry:
         out["e_fermi"] = normalize_e_fermi(entry["e_fermi"])
     out["m"] = m
     out["n"] = n
     # 目标值保留在内部 _resolution 供任务展开和解析表使用；
-    # make_task_config 只在 balanced_count 时把目标密度写入下游配置。
+    # 自动长度和 balanced_count 均需把目标密度写入下游配置。
     out.pop("length_angstrom", None)
     out.pop("defect_density", None)
     out["_resolution"] = resolution
@@ -943,7 +946,6 @@ def _validate_batch(raw, path):
                 entry, i, path,
                 default_defect_count_mode=template["defect_count_mode"],
                 default_uc_file=template["uc_file"],
-                scattering_only=mode == "scattering_only",
                 default_sw_line=template.get("SW_line", False),
             ) for i, entry in enumerate(configs_raw)
         ]

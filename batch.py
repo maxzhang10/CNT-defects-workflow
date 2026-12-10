@@ -14,14 +14,14 @@ max_parallel = 16
 
 template = {
     # "SW_direct": "random",  # 5775 旋转后与 Z 轴的夹角：ax 最小，he 最大，可在单条配置覆盖
-    # "SW_line": False,  # 纯散射区仅填浓度且只有 5775 时，True 按 Z 等分并尽量对齐周向角
+    # "SW_line": False,  # 仅含 5775 时，True 在缺陷区内沿 Z 等分并尽量对齐周向角，单缺陷居中
     "defect_angle_range_deg": [0, 360],  # 缺陷锚点周向范围（度）；例如 [0, 90]
     "r_max": 6.5,
     "md_steps": 15000,
     "buffer_pl": 4,
     "release_uc": 1,
-    # defect_density 接口可选 same_count / balanced_count；下方显式
-    # N_defects 配置始终使用 same_count。
+    # 仅填 defect_density 时自动选择缺陷区长度和缺陷数，不计电极及缓冲区。
+    # 指定长度和密度时可选 balanced_count；仅填密度或显式 N_defects 时使用 same_count。
     "defect_count_mode": "balanced_count",
     "ele_T": 100,
     "e_fermi": None,  # eV；数值覆写费米能级，None/缺省则删除输入键并重新计算

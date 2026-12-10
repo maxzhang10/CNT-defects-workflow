@@ -31,21 +31,54 @@ CHIRAL_CONFIGS = [
 
 指定方向的批任务目录在 `_L` 前增加 `_SW_ax` 或 `_SW_he`，随机方向不加方向标记。多缺陷生成器在 `defects.json` 中记录 `SW_direct`，每条 5775 记录包含 `neighbor_rank`（0、1 或 2）、`neighbor_index`（从 1 开始）、`rotated_angle_deg`（旋转后夹角）和 `tilt_sign`（周向角增大为 +1，减小为 −1，轴向或垂直轴向为 0）。
 
-### 纯散射区按浓度自动选长度
+### 5775 缺陷布点
 
-在 `geometry_mode = "scattering_only"` 下，只填线密度 `defect_density`（Å⁻¹），省略 `l_def`、`length_angstrom` 和 `N_defects`。例如在批配置中使用
+当 `structures=["5775"]` 时，`SW_line` 控制锚点位置，`SW_direct` 独立控制选键。两者都可以在 `template`、单条配置或单次运行的 JSON 中设置，单条配置覆盖模板。Python 使用 `True` / `False`，JSON 使用 `true` / `false`。
+
+- `SW_line=False`（缺省）随机采样周向角和 Z 坐标。
+- `SW_line=True` 时，零缺陷保留完整管。单缺陷选离缺陷区中心最近的可用碳原子。多缺陷在各等分点附近选取碳原子，优先让周向角集中，再减小轴向偏差。
+
+带电极和纯散射区均可使用 `l_def` 或 `length_angstrom` 搭配 `N_defects` 或 `defect_density`。例如下面的带电极配置生成两种手性各五个结构。
 
 ```python
+temperatures = [300]
+lammps_mode = "opt"
+template = {"buffer_pl": 2, "release_uc": 0, "md_steps": 0}
 CHIRAL_CONFIGS = [
-    dict(m=10, n=3, defect_density=0.04, structures=["MVH"], replicas=1),
+    dict(m=m, n=0, l_def=units, N_defects=count, structures=["5775"],
+         SW_direct="ax", SW_line=True, replicas=1)
+    for m in (16, 17)
+    for units, count in [(1, 0), (3, 1), (5, 1), (9, 1), (13, 1)]
 ]
 ```
 
-每根管单独满足目标密度的 ±20%。以实际单胞周期 `T` 计算 `N / (l_def × T)`，先选最少缺陷数，同一缺陷数下选最短整数单胞长度。外部 `uc_file` 使用 POSCAR 中的轴向周期。零浓度生成一个原胞的完整管。
+缺陷区长度为 `L = l_def × T`。第 `i` 个目标锚点位于 `z₀ + i × L / (N + 1)`。带电极时，`z₀` 是左电极和整个左缓冲区的总长度，`release_uc` 不改变该边界。纯散射区从 0 开始，计算等分锚点间距时考虑 Z 方向周期性。两种模式均保留 1.42 Å 端部边距、4.26 Å 最小中心间距和 `defect_angle_range_deg`。混合缺陷及拼装模式不受此开关影响。
 
-#### 5775 缺陷布点
+指定长度且开启等分布点时，目录名增加 `_line`，例如 `5775_SW_ax_line_L003_0.0782A-1`。`defects.json` 中的 `z_start_angstrom` 和 `target_z_angstrom` 使用完整结构的 Z 坐标，`defect_log` 记录旋转前实际锚点的周向角和 Z 坐标。居中约束作用于初始锚点，后续优化或 MD 允许原子移动。
 
-仅在上述自动选长度模式且 `structures=["5775"]` 时，`SW_line` 控制锚点位置，`SW_direct` 独立控制选键。两个参数都可在 `template`、单条配置或单次运行的 JSON 中设置，单条配置覆盖模板。Python 使用 `True` / `False`，JSON 使用 `true` / `false`。
+### 按浓度自动选择缺陷区长度和缺陷数
+
+带电极模式（默认）和 `geometry_mode="scattering_only"` 均可只填线密度 `defect_density`（Å⁻¹），省略 `l_def`、`length_angstrom` 和 `N_defects`。以下带电极示例适用于 ASE 构建的 (16,0) 和 (17,0) 管。
+
+```python
+temperatures = [300]
+lammps_mode = "opt"
+template = {"buffer_pl": 2, "release_uc": 0, "md_steps": 0}
+CHIRAL_CONFIGS = [
+    dict(m=m, n=0, defect_density=density, structures=["5775"],
+         SW_direct="ax", SW_line=True, replicas=1)
+    for m in (16, 17)
+    for density in (0.0, 0.0782, 0.0469, 0.0230, 0.0156)
+]
+```
+
+上例依次得到 1、3、5、9、13 个原胞的缺陷区，实际密度分别为 0、0.0782、0.0469、0.0261、0.0181 Å⁻¹。首个结构无缺陷，其余结构各有一个居中的 5775 锚点。
+
+程序以实际单胞周期 `T` 计算 `N / (l_def × T)`，在目标密度的 ±20% 内先选最少缺陷数，再选最短整数原胞长度。电极与缓冲区随后添加，不计入密度。外部 `uc_file` 使用 POSCAR 中的轴向周期。零浓度对应一个无缺陷原胞，带电极时仍保留两侧电极和缓冲区。
+
+自动长度模式固定使用 `same_count`，会忽略模板中的 `balanced_count`。单条配置请省略 `defect_count_mode` 或使用 `"same_count"`。必须精确指定原胞数时可直接使用 `l_def` 和 `N_defects`。
+
+仅填浓度的纯 5775 结构同样支持 `SW_line`。
 
 ```python
 geometry_mode = "scattering_only"
@@ -55,10 +88,7 @@ CHIRAL_CONFIGS = [
 ]
 ```
 
-- `SW_line=False`（缺省）随机采样周向角和 Z 坐标，目录后缀为 `_random_<目标浓度>`。
-- `SW_line=True` 沿用原等分布局，目录后缀为 `_equidistant_<目标浓度>`。对长度 `L`、缺陷数 `N`，第 `i` 个目标中心在 `i × L / (N + 1)`。程序在等分点附近寻找实际碳位点，优先让周向角集中，再减小轴向偏差。
-
-两种布局均保留 1.42 Å 端部边距、4.26 Å 最小中心间距和 `defect_angle_range_deg`。其他缺陷类型及混合缺陷在自动选长度模式下仍按原规则等分。显式指定长度的配置不受 `SW_line` 影响。
+自动选长度时，纯散射区目录后缀为 `_random_<目标浓度>` 或 `_equidistant_<目标浓度>`。带电极时在该后缀前增加 `_electrodes`，例如 `5775_SW_ax_L009_0.0261A-1_electrodes_equidistant_0.023`。其他缺陷类型及混合缺陷在自动选长度模式下仍按原规则等分。
 
 每个 replica 的结构 seed 控制随机抽样。`defects.json` 的 `defect_log` 记录实际锚点，只有等分布局记录 `target_z_angstrom`。自动选长度的纯 5775 结构还会记录 `SW_line` 和旋转前的 `bond_angle_deg`（在展开管面上从 +Z 朝周向测量，按 180° 等价）。
 
@@ -208,10 +238,10 @@ python batch_generate.py --config batch.py --pool-status
 
 说明：
 
-- `chirality`、`structures`、`replicas` 是每个配置的必需字段。除上述纯散射区自动长度接口外，长度从 `l_def` / `length_angstrom` 中选择一个，缺陷从 `N_defects` / `defect_density` 中选择一个；
+- `chirality`、`structures`、`replicas` 是每个配置的必需字段。可仅填 `defect_density` 自动选长度，也可从 `l_def` / `length_angstrom` 中选一个长度，搭配 `N_defects` / `defect_density` 中的一项。
 - `buffer_pl` 是每侧缓冲层厚度，单位为 PL，可在每个 `configs` 配置中单独指定；省略时沿用按手性选择的默认值（金属管 2 PL，半导体管 4 PL）；
 - `lammps_mode` 为 `opt`（结构优化）或 `md`（分子动力学）；
-- `N_defects` 或 `defect_density` 可以设为 0，生成无缺陷管。使用 `defect_density` 时，`defect_count_mode` 可设为 `same_count` 或 `balanced_count`。`same_count` 在密度为正时保持至少 1 个缺陷；`balanced_count` 在相邻两个整数间分配，使 replica 的平均密度逼近目标值；
+- `N_defects` 或 `defect_density` 可以设为 0，生成无缺陷管。指定长度并使用 `defect_density` 时，`defect_count_mode` 可设为 `same_count` 或 `balanced_count`。`same_count` 在密度为正时保持至少 1 个缺陷，`balanced_count` 在相邻两个整数间分配，使 replica 的平均密度逼近目标值。
 - 电导模式由手性自动判断：`(m - n) % 3 == 0` 的金属管使用 `fermi`，其余半导体管使用 `band_edge_bias`；
 - CPU/GPU 的 DPNEGF 输入同时按手性设置 `task_options.stru_options.compute_band_edges`：金属管为 `false`，半导体管为 `true`。
 - `e_fermi`（eV）支持在 `template` 或单个 `configs` 项设置，单项优先；例如 `"e_fermi": 1.6892654299736023` 会覆写生成的 `input.json` 中 `task_options.e_fermi`。单项省略时继承 `template`；两处都省略或最终为 `None`（Python）/ `null`（JSON）时，删除该键以重新计算费米能级。单项显式 `None`/`null` 可取消公共固定值。允许零和负数，但必须为有限数值。普通建模及 assemble 均支持，直接使用 workflow 配置时规则相同。

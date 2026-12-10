@@ -15,8 +15,9 @@ def sw_direction(config):
     return mode
 
 
-def sw_tag(mode):
-    return "" if mode == "random" else f"_SW_{mode}"
+def sw_tag(mode, line=False):
+    direction = "" if mode == "random" else f"_SW_{mode}"
+    return direction + ("_line" if line else "")
 
 
 def normalize_angle_range(value):

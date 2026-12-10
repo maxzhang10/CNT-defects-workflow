@@ -37,6 +37,9 @@ def load_config(config_path=None):
     with open(config_path, "r", encoding="utf-8") as f:
         config = json.load(f)
 
+    if "defect_density" in config:
+        from batch_config import resolve_scattering_config
+        return resolve_scattering_config(config)
     return config
 
 

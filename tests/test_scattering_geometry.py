@@ -117,7 +117,7 @@ def test_sw_line_scope():
 
 @pytest.mark.parametrize("overrides", [
     {"structures": ["MVH", "5775"]}, {"structures": ["DV"]},
-    {"defect_layout": None}, {"geometry_mode": "with_electrodes"},
+    {"defect_layout": None}, {"structure_mode": "assemble"},
 ])
 def test_density_only_5775_scope(overrides):
     config = dict(geometry_mode="scattering_only", defect_layout="equidistant", structures=["5775"])
