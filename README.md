@@ -10,6 +10,27 @@
 
 纯散射管包含 `l_def` 个原胞，缺陷在整段内按原有边距与间距采样。MD 或优化时所有原子均可运动，末帧 FDF 和 XYZ 保留相同原子顺序。XYZ 的晶格后写入 `Properties=species:S:1:pos:R:3 pbc="F F T"`。该模式支持常规缺陷生成，末帧可以交给 CPU 集群的 `band_gap` 阶段。
 
+### 5775 缺陷方向
+
+在 `batch.py` 或 `batch.json` 的 `template`、单条配置或单次运行的 JSON 中设置 `SW_direct`。单条配置优先。带电极和纯散射区均支持，混合缺陷中只对抽到的 `5775` 生效。拼装模式使用已有模块，不重新选择 C–C 键。
+
+```python
+CHIRAL_CONFIGS = [
+    dict(m=10, n=3, l_def=4, N_defects=3, structures=["5775"], SW_direct="ax", replicas=5),
+    dict(m=10, n=3, l_def=4, N_defects=3, structures=["5775"], SW_direct="he", replicas=5),
+]
+```
+
+| `SW_direct` | 每个 5775 锚点的选键规则 |
+| --- | --- |
+| `"random"`（缺省） | 从三个 C 近邻中独立随机选一个，允许重复。 |
+| `"ax"` | 选旋转 90° 后与 Z 轴夹角最小的键。 |
+| `"he"` | 选旋转 90° 后与 Z 轴夹角最大的键。 |
+
+夹角按旋转后的三维无向键计算，范围为 0°～90°。夹角相差不超过 10⁻⁶° 时视为并列。将键指向 +Z 后，优先选择沿周向角增大方向倾斜的键。规则用于初始结构，后续优化或 MD 不锁定方向。
+
+指定方向的批任务目录在 `_L` 前增加 `_SW_ax` 或 `_SW_he`，随机方向不加方向标记。多缺陷生成器在 `defects.json` 中记录 `SW_direct`，每条 5775 记录包含 `neighbor_rank`（0、1 或 2）、`neighbor_index`（从 1 开始）、`rotated_angle_deg`（旋转后夹角）和 `tilt_sign`（周向角增大为 +1，减小为 −1，轴向或垂直轴向为 0）。
+
 ### 纯散射区按浓度自动选长度
 
 在 `geometry_mode = "scattering_only"` 下，只填线密度 `defect_density`（Å⁻¹），省略 `l_def`、`length_angstrom` 和 `N_defects`。例如在批配置中使用
@@ -22,9 +43,24 @@ CHIRAL_CONFIGS = [
 
 每根管单独满足目标密度的 ±20%。以实际单胞周期 `T` 计算 `N / (l_def × T)`，先选最少缺陷数，同一缺陷数下选最短整数单胞长度。外部 `uc_file` 使用 POSCAR 中的轴向周期。零浓度生成一个原胞的完整管。
 
-对长度 `L`、缺陷数 `N`，第 `i` 个目标中心在 `i × L / (N + 1)`。程序在各等分点附近寻找实际碳位点，优先让锚点的周向角集中，再减小轴向偏差。保留 1.42 Å 端部边距、4.26 Å 最小中心间距和配置的角度范围。离散位点无法完成布局时会报错。目标位置与实际锚点分别写入 `defects.json` 的 `target_z_angstrom` 和 `defect_log`。
+#### 5775 缺陷布点
 
-仅填浓度且缺陷类型只有 `5775` 时，每个 replica 用自己的结构 seed 选一次 C 近邻序号（按距离排序，取 0、1 或 2）。全部锚点共用该序号，并检查所选 C–C 键在展开管面上属于同一取向。若当前锚点没有同时满足两项要求的序号，生成时会报错。`defects.json` 的每条缺陷记录包含 `neighbor_rank`、从 1 开始的 `neighbor_index` 和旋转前的 `bond_angle_deg`（从 +z 朝周向测量，按 180° 等价）。
+仅在上述自动选长度模式且 `structures=["5775"]` 时，`SW_line` 控制锚点位置，`SW_direct` 独立控制选键。两个参数都可在 `template`、单条配置或单次运行的 JSON 中设置，单条配置覆盖模板。Python 使用 `True` / `False`，JSON 使用 `true` / `false`。
+
+```python
+geometry_mode = "scattering_only"
+CHIRAL_CONFIGS = [
+    dict(m=16, n=2, defect_density=0.18, structures=["5775"], SW_direct="ax", replicas=1),
+    dict(m=16, n=2, defect_density=0.18, structures=["5775"], SW_direct="ax", SW_line=True, replicas=1),
+]
+```
+
+- `SW_line=False`（缺省）随机采样周向角和 Z 坐标，目录后缀为 `_random_<目标浓度>`。
+- `SW_line=True` 沿用原等分布局，目录后缀为 `_equidistant_<目标浓度>`。对长度 `L`、缺陷数 `N`，第 `i` 个目标中心在 `i × L / (N + 1)`。程序在等分点附近寻找实际碳位点，优先让周向角集中，再减小轴向偏差。
+
+两种布局均保留 1.42 Å 端部边距、4.26 Å 最小中心间距和 `defect_angle_range_deg`。其他缺陷类型及混合缺陷在自动选长度模式下仍按原规则等分。显式指定长度的配置不受 `SW_line` 影响。
+
+每个 replica 的结构 seed 控制随机抽样。`defects.json` 的 `defect_log` 记录实际锚点，只有等分布局记录 `target_z_angstrom`。自动选长度的纯 5775 结构还会记录 `SW_line` 和旋转前的 `bond_angle_deg`（在展开管面上从 +Z 朝周向测量，按 180° 等价）。
 
 ### 在 CPU 集群计算纯散射区能带
 

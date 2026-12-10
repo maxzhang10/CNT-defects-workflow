@@ -18,13 +18,14 @@ import band_gap
 import ele_multi_defects_ele as generator
 import run_multi
 import split_workflow
+from negf_provenance import compute_negf_config_hash
 from dump2fdf_batch import write_siesta_fdf
 from fdf2xyz import parse_struct_fdf
 
 
-def test_density_only_5775_reuses_rank_and_direction(tmp_path, monkeypatch):
+def test_density_only_5775_samples_each_neighbor_independently(tmp_path, monkeypatch):
     config = dict(chirality=[16, 2], geometry_mode="scattering_only", defect_density=0.18,
-                  structures=["5775"], seed=20261112, temperature=300, r_max=6.5,
+                  structures=["5775"], seed=42, temperature=300, r_max=6.5,
                   structure_root=str(tmp_path), lammps_seed=1, md_steps=0)
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config), encoding="utf-8")
@@ -33,9 +34,9 @@ def test_density_only_5775_reuses_rank_and_direction(tmp_path, monkeypatch):
     generator.main()
     records = json.loads((tmp_path / "defects.json").read_text(encoding="utf-8"))["defect_log"]
     assert len(records) > 1
-    assert len({r["neighbor_rank"] for r in records}) == 1
-    angles = np.deg2rad([r["bond_angle_deg"] for r in records])
-    np.testing.assert_allclose(abs(np.cos(angles - angles[0])), 1, atol=1e-9)
+    ranks = [r["neighbor_rank"] for r in records]
+    assert ranks == np.random.default_rng(config["seed"]).integers(3, size=len(records)).tolist()
+    assert len(set(ranks)) > 1
 
     geometry = generator.cnt_geometry
     units = batch_config.resolve_scattering_config(config)["l_def"]
@@ -51,13 +52,76 @@ def test_density_only_5775_reuses_rank_and_direction(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "defects.json").read_text(encoding="utf-8"))["defect_log"] == records
 
 
+def test_sw_line_changes_placement_only(tmp_path, monkeypatch):
+    config = dict(chirality=[16, 2], geometry_mode="scattering_only", defect_density=0.18,
+                  structures=["5775"], seed=42, temperature=300, r_max=6.5,
+                  structure_root=str(tmp_path), lammps_seed=1, md_steps=0)
+    path = tmp_path / "config.json"
+    monkeypatch.setenv("CNT_CONFIG", str(path))
+    monkeypatch.setenv("CNT_STRUCTURE_ROOT", str(tmp_path))
+
+    def generate(**options):
+        path.write_text(json.dumps({**config, **options}), encoding="utf-8")
+        generator.main()
+        return json.loads((tmp_path / "defects.json").read_text(encoding="utf-8"))
+
+    random = generate()
+    assert random == generate(SW_line=False)
+    line = generate(SW_line=True)
+    assert random["SW_line"] is False and line["SW_line"] is True
+    assert random["defect_layout"] == "random" and line["defect_layout"] == "equidistant"
+    assert "target_z_angstrom" not in random
+    for key in ("l_def", "N_defects", "target_defect_density_A_inv", "actual_density_A_inv"):
+        assert random[key] == line[key]
+    assert [r["neighbor_rank"] for r in line["defect_log"]] == [
+        r["neighbor_rank"] for r in random["defect_log"]]
+    assert np.ptp([r["theta"] for r in random["defect_log"]]) > 1
+    assert np.ptp([r["theta"] for r in line["defect_log"]]) < 0.2
+    np.testing.assert_allclose([r["z"] for r in line["defect_log"]], line["target_z_angstrom"], atol=1.42)
+    assert not np.allclose(sorted(r["z"] for r in random["defect_log"]), line["target_z_angstrom"], atol=1.42)
+    assert not generator.far_enough_from_existing((0, 1.5), [(0, 18.5)], 4.26, axial_period=20)
+
+
+def test_sw_line_template_and_resume(tmp_path):
+    entry = dict(m=16, n=2, defect_density=0.18, structures=["5775"], replicas=1, SW_direct="he")
+    raw = dict(geometry_mode="scattering_only", temperatures=[300], template=dict(SW_line=True),
+               configs=[entry, dict(entry, SW_line=False)])
+    batch = batch_config._validate_batch(raw, tmp_path / "batch.json")
+    tasks = batch_generate.build_tasks(batch, tmp_path)
+    line, random = [batch_generate.make_task_config(t, batch) for t in tasks]
+    assert line["SW_line"] is True and random["SW_line"] is False
+    assert line["SW_direct"] == random["SW_direct"] == "he"
+    assert "_equidistant_" in tasks[0]["folder_name"]
+    assert "_random_" in tasks[1]["folder_name"]
+    assert compute_negf_config_hash(line) != compute_negf_config_hash(random)
+    old = line.copy()
+    old.pop("SW_line")
+    assert batch_generate.matches_saved_config(old, line)
+    assert not batch_generate.matches_saved_config(old, random)
+    assert compute_negf_config_hash(old) == compute_negf_config_hash(line)
+    for invalid in (1, "false", None):
+        raw["configs"][0]["SW_line"] = invalid
+        with pytest.raises(ValueError, match="SW_line"):
+            batch_config._validate_batch(raw, tmp_path / "batch.json")
+
+
+def test_sw_line_scope():
+    config = dict(geometry_mode="scattering_only", chirality=[16, 2], defect_density=0.18)
+    for enabled in (False, True):
+        for types in (["MVH", "5775"], ["DV"]):
+            resolved = batch_config.resolve_scattering_config(dict(config, structures=types, SW_line=enabled))
+            assert resolved["defect_layout"] == "equidistant"
+        fixed = dict(config, structures=["5775"], l_def=6, SW_line=enabled)
+        assert "defect_layout" not in batch_config.resolve_scattering_config(fixed)
+
+
 @pytest.mark.parametrize("overrides", [
     {"structures": ["MVH", "5775"]}, {"structures": ["DV"]},
     {"defect_layout": None}, {"geometry_mode": "with_electrodes"},
 ])
-def test_shared_5775_rank_scope(overrides):
+def test_density_only_5775_scope(overrides):
     config = dict(geometry_mode="scattering_only", defect_layout="equidistant", structures=["5775"])
-    assert not generator.uses_aligned_5775({**config, **overrides})
+    assert not generator.uses_density_only_5775({**config, **overrides})
 
 
 @pytest.mark.parametrize("density", [0, 0.012, 0.04, 0.065])

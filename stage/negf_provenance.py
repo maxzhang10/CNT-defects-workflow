@@ -24,7 +24,7 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping
-from defect_angles import normalize_angle_range
+from defect_angles import normalize_angle_range, sw_direction
 
 
 # 影响 negf.out.pth 的 workflow_config 参数：
@@ -91,13 +91,15 @@ def compute_negf_config_hash(config: Mapping[str, Any]) -> str:
         subset["geometry_mode"] = "scattering_only"
     ef = config.get("e_fermi")
     subset["e_fermi"] = None if ef is None else float(ef)
-    payload = _canonicalize(subset)
     if config.get("structure_mode") != "assemble":
+        direction = sw_direction(config)
+        if direction != "random":
+            subset["SW_direct"] = direction
         angle_range = normalize_angle_range(config.get("defect_angle_range_deg", [0, 360]))
         # Full-circle defaults must retain hashes produced before this option existed.
         if angle_range != [0, 360]:
             subset["defect_angle_range_deg"] = angle_range
-            payload = _canonicalize(subset)
+    payload = _canonicalize(subset)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 

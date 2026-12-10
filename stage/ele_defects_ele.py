@@ -12,6 +12,7 @@ import math
 import re
 import cnt_geometry
 import defects
+from defect_angles import normalize_sw_direct, sw_tag
 import exporters
 import lammps_io
 import json
@@ -36,6 +37,7 @@ def load_config(config_path=None):
 
 
 config = load_config()
+direction = normalize_sw_direct(config.get("SW_direct", "random"))
 # %% [markdown]
 # 单、双缺陷构建函数，均来自于CNT_defecr.py
 
@@ -98,21 +100,21 @@ z_t     = z1 + dz
 #生成单缺陷结构
 tube_MVH   = defects.CNT_MVH(tube, index)
 tube_DV    = defects.CNT_DV(tube, index)
-tube_5775  = defects.CNT_5775(tube, index)
+tube_5775  = defects.CNT_5775(tube, index, SW_direct=direction)
 
 
 # 先只算一次第二个缺陷的 index
 idx2_MVH       = cnt_geometry.coord_to_index(tube_MVH, theta_t, z_t)
 tube_MVH_MVH   = defects.CNT_MVH(tube_MVH, idx2_MVH)
 tube_MVH_DV    = defects.CNT_DV(tube_MVH, idx2_MVH)
-tube_MVH_5775  = defects.CNT_5775(tube_MVH, idx2_MVH)
+tube_MVH_5775  = defects.CNT_5775(tube_MVH, idx2_MVH, SW_direct=direction)
 # ===== 下面开始 DV 为第一个缺陷 =====
 idx2_DV        = cnt_geometry.coord_to_index(tube_DV, theta_t, z_t)
 tube_DV_DV     = defects.CNT_DV(tube_DV, idx2_DV)
-tube_DV_5775   = defects.CNT_5775(tube_DV, idx2_DV)
+tube_DV_5775   = defects.CNT_5775(tube_DV, idx2_DV, SW_direct=direction)
 # ===== 5775 为第一个缺陷 =====
 idx2_5775      = cnt_geometry.coord_to_index(tube_5775, theta_t, z_t)
-tube_5775_5775 = defects.CNT_5775(tube_5775, idx2_5775)
+tube_5775_5775 = defects.CNT_5775(tube_5775, idx2_5775, SW_direct=direction)
 
 # %% [markdown]
 # 输出管结构文件
@@ -147,7 +149,7 @@ if unknown:
     )
 
 structures = {
-    name: all_structures[name]
+    (name + sw_tag(direction) if "5775" in name else name): all_structures[name]
     for name in selected_structure_names
 }
 

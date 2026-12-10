@@ -91,6 +91,7 @@ def make_folder_name(
     l_def,
     density,
     uc_sha256=None,
+    sw_suffix="",
 ):
     """
     生成与 ele_multi_defects_ele.py 完全一致的目录名。
@@ -107,7 +108,7 @@ def make_folder_name(
     )
 
     name = (
-        f"{type_name}"
+        f"{type_name}{sw_suffix}"
         f"_L{int(l_def):03d}"
         f"_{float(density):.4f}A-1"
     )
@@ -134,8 +135,10 @@ def build_tasks(
 
     # stage 目录已由 load_cnt_geometry 加入 sys.path。
     import batch_config as bc
+    from defect_angles import sw_direction, sw_tag
 
     for cfg in CHIRAL_CONFIGS:
+        direction = sw_direction({**TEMPLATE, **cfg})
         conductance_mode = bc.conductance_mode_for_chirality(cfg["m"], cfg["n"])
         save_self_energy = cfg.get(
             "save_self_energy", TEMPLATE["save_self_energy"]
@@ -288,6 +291,7 @@ def build_tasks(
                 l_def=l_def,
                 density=configuration_density,
                 uc_sha256=uc_sha256,
+                sw_suffix=sw_tag(direction),
             )
 
             # 每个 replica 使用独立的缺陷结构 seed，
@@ -360,6 +364,7 @@ def build_tasks(
                     "ensemble_total_defects": ensemble_total_defects,
                     "ensemble_actual_density": ensemble_actual_density,
                     "structures": structures,
+                    "SW_direct": direction,
                     "density": configuration_density,
                     "folder_name": folder_name,
                     "replica": replica,
@@ -390,6 +395,9 @@ def make_task_config(task):
     structure_root 和 run_multi.py 的 --root 都指向具体 replica 目录。
     """
     config = copy.deepcopy(TEMPLATE)
+    config.pop("SW_direct", None)
+    if task.get("SW_direct", "random") != "random":
+        config["SW_direct"] = task["SW_direct"]
 
     # conductance_options.mu 只写入字符串标签（非数值）：
     #   fermi          -> ["Ef"]

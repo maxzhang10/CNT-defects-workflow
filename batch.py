@@ -13,6 +13,8 @@ data_root = "."                # 相对路径按本文件所在目录解析
 max_parallel = 16
 
 template = {
+    # "SW_direct": "random",  # 5775 旋转后与 Z 轴的夹角：ax 最小，he 最大，可在单条配置覆盖
+    # "SW_line": False,  # 纯散射区仅填浓度且只有 5775 时，True 按 Z 等分并尽量对齐周向角
     "defect_angle_range_deg": [0, 360],  # 缺陷锚点周向范围（度）；例如 [0, 90]
     "r_max": 6.5,
     "md_steps": 15000,

@@ -6,6 +6,11 @@ from ase.io import write
 import numpy as np
 from ase.build import sort
 
+if __package__:
+    from .defect_angles import normalize_sw_direct
+else:
+    from defect_angles import normalize_sw_direct
+
 def find_nearest(tube, ind1, only_C=True):
     pos_all = tube.positions
     symbols = np.array(tube.get_chemical_symbols())
@@ -79,19 +84,9 @@ def rotate_vector(v, axis, theta):
              axis * np.dot(axis, v) * (1 - np.cos(theta)))
     return v_rot
 
-def add_57(tube, ind1, ind2):
-    """
-    在 tube 中选取两个相邻的 C 原子 (ind1, ind2)，
-    绕它们的中点旋转 90° 形成 Stone–Wales (5–7) 缺陷。
-    """
-    new_tube = tube.copy()
-    r1 = new_tube.positions[ind1 - 1]
-    r2 = new_tube.positions[ind2 - 1]
-    """
-    print("旋转前坐标")
-    print(r1)
-    print(r2)
-    """
+def _sw_rotation(tube, ind1, ind2):
+    """Return the midpoint, outward radial axis and final C–C bond vector."""
+    r1, r2 = tube.positions[ind1 - 1], tube.positions[ind2 - 1]
     center = 0.5 * (r1 + r2)
     # 从管轴指向键中点的径向即局部管壁法向。连续造缺陷时沿用初始管轴。
     axis_xy = tube.info.get("cnt_axis_xy")
@@ -101,23 +96,50 @@ def add_57(tube, ind1, ind2):
     axis[:2] = center[:2] - axis_xy
     if np.linalg.norm(axis) < 1e-6:
         raise ValueError("键中点位于管轴上，无法定义径向旋转轴")
-    # 旋转 90°
-    theta = np.pi / 2
-    # 分别计算旋转后的坐标
-    r1_new = center + rotate_vector(r1 - center, axis, theta)
-    r2_new = center + rotate_vector(r2 - center, axis, theta)
-    """
-    print("旋转后坐标")
-    print(r1_new)
-    print(r2_new)
-    """
-    # 更新坐标
-    new_tube.positions[ind1 - 1] = r1_new
-    new_tube.positions[ind2 - 1] = r2_new
+    return center, axis, rotate_vector(r2 - r1, axis, np.pi / 2)
 
+
+def add_57(tube, ind1, ind2):
+    """绕键中点的径向轴旋转 90°，形成 Stone–Wales 缺陷。"""
+    center, _, bond = _sw_rotation(tube, ind1, ind2)
+    new_tube = tube.copy()
+    new_tube.positions[ind1 - 1] = center - bond / 2
+    new_tube.positions[ind2 - 1] = center + bond / 2
     return new_tube
 
 
+def select_sw_bond(tube, center, SW_direct="random", rng=None, neighbor_rank=None):
+    """Select by the final undirected bond angle, independent of atom ordering."""
+    mode = normalize_sw_direct(SW_direct)
+    neighbors = find_nearest(tube, center)
+    if neighbor_rank is not None and mode != "random":
+        raise ValueError("显式 neighbor_rank 不能与指定的 SW_direct 方向同时使用")
+    if neighbor_rank is None and mode == "random":
+        if rng is None:
+            rng = np.random.default_rng()
+        neighbor_rank = int(rng.integers(len(neighbors)))
+
+    candidates = []
+    ranks = range(len(neighbors)) if neighbor_rank is None else [int(neighbor_rank)]
+    for rank in ranks:
+        partner = int(neighbors[rank][1]) + 1
+        _, radial, bond = _sw_rotation(tube, center, partner)
+        angle = float(np.degrees(np.arctan2(norm(bond[:2]), abs(bond[2]))))
+        # Orient the undirected bond toward +z. Positive tilt follows increasing
+        # azimuth even across the atan2 seam or when the endpoints are exchanged.
+        circumferential = radial[0] * bond[1] - radial[1] * bond[0]
+        tilt = 1 if circumferential * bond[2] >= 0 else -1
+        if angle < 1e-8 or 90 - angle < 1e-8:
+            tilt = 0
+        candidates.append(dict(neighbor_rank=rank, neighbor_index=partner,
+                               rotated_angle_deg=angle, tilt_sign=tilt))
+    if len(candidates) == 1:
+        return candidates[0]
+    extremum = min if mode == "ax" else max
+    target = extremum(c["rotated_angle_deg"] for c in candidates)
+    # Allow for roundoff when symmetry gives two equal and opposite tilts.
+    tied = [c for c in candidates if abs(c["rotated_angle_deg"] - target) <= 1e-6]
+    return max(tied, key=lambda c: c["tilt_sign"])
 
  #构造 divacancy：删除 index1 (1-based) 和它的第 neighbor_rank 个最近邻
 def CNT_DV(tube,index1,neighbor_rank=1):
@@ -131,16 +153,9 @@ def CNT_MVH (tube, index2):
     #Atoms.append() 只会把新原子加在列表末尾，所以先加H没问题，不会改变C的索引
     return tube_MVH
 
-def CNT_5775 (tube ,index3,neighbor_rank=None,rng=None):
-    near_list = find_nearest(tube,index3)
-    if neighbor_rank is None:
-        # 从三个近邻原子里随机选一个
-        if rng is None:
-            rng = np.random.default_rng()
-        neighbor_rank = int(rng.integers(0, len(near_list)))
-    nb0 = near_list[neighbor_rank][1]    #nb0 指的是三个近邻原子里的0号，可以修改neighbor_rank为 1、2；传 None 则随机
-    tube_5775 = add_57(tube, index3,nb0+1)
-    return tube_5775
+def CNT_5775(tube, index3, neighbor_rank=None, rng=None, SW_direct="random"):
+    choice = select_sw_bond(tube, index3, SW_direct, rng, neighbor_rank)
+    return add_57(tube, index3, choice["neighbor_index"])
 
 
 

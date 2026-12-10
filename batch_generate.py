@@ -42,6 +42,8 @@ for _p in (_REPO_ROOT, _STAGE_DIR):
 import batch_config as bc
 import cnt_geometry
 import negf_provenance
+from defect_angles import sw_direction, sw_tag
+from geometry_mode import uses_density_only_5775
 
 
 class ProgressRecorder:
@@ -78,7 +80,7 @@ class ProgressRecorder:
                 f.write(line)
 
 
-def make_folder_name(structures, l_def, density, uc_sha256=None):
+def make_folder_name(structures, l_def, density, uc_sha256=None, SW_direct="random"):
     """
     生成与 ele_multi_defects_ele.py 完全一致的目录名。
 
@@ -94,7 +96,7 @@ def make_folder_name(structures, l_def, density, uc_sha256=None):
     )
 
     name = (
-        f"{type_name}"
+        f"{type_name}{sw_tag(SW_direct)}"
         f"_L{int(l_def):03d}"
         f"_{float(density):.4f}A-1"
     )
@@ -152,6 +154,7 @@ def build_tasks(batch, base_root):
             )
             defect_count_mode = cfg.get("defect_count_mode", "same_count")
             structures = cfg["structures"]
+            direction = sw_direction({**template, **cfg})
             replicas = cfg["replicas"]
 
             # 必须使用与结构生成脚本相同的 geo_info，
@@ -199,9 +202,10 @@ def build_tasks(batch, base_root):
                 l_def=l_def,
                 density=configuration_density,
                 uc_sha256=cfg.get("uc_sha256"),
+                SW_direct=direction,
             )
-            if cfg.get("defect_layout") == "equidistant":
-                folder_name += f"_equidistant_{target_density}"
+            if cfg.get("defect_layout") in ("random", "equidistant"):
+                folder_name += f"_{cfg['defect_layout']}_{target_density}"
 
             # 每个 replica 使用独立的缺陷结构 seed，
             # 实现缺陷位置的随机采样。
@@ -290,6 +294,8 @@ def build_tasks(batch, base_root):
                     "ensemble_total_defects": ensemble_total_defects,
                     "ensemble_actual_density": ensemble_actual_density,
                     "structures": structures,
+                    "SW_direct": direction,
+                    "SW_line": cfg.get("SW_line", False),
                     "density": configuration_density,
                     "folder_name": folder_name,
                     "replica": replica,
@@ -397,13 +403,20 @@ def make_task_config(task, batch):
     if batch.get("structure_mode") == "assemble":
         return make_assemble_task_config(task, batch)
     config = copy.deepcopy(batch["template"])
+    # Omit the default so existing random replicas can resume unchanged.
+    config.pop("SW_direct", None)
+    config.pop("SW_line", None)
+    if task.get("SW_direct", "random") != "random":
+        config["SW_direct"] = task["SW_direct"]
 
     # 缺省模式沿用旧配置格式，历史 replica 可以继续断点续跑。
     if batch.get("geometry_mode") == "scattering_only":
         config["geometry_mode"] = "scattering_only"
-        if task.get("defect_layout") == "equidistant":
-            config["defect_layout"] = "equidistant"
+        if task.get("defect_layout") in ("random", "equidistant"):
+            config["defect_layout"] = task["defect_layout"]
             config["target_defect_density_A_inv"] = task["target_defect_density"]
+            if set(task["structures"]) == {"5775"}:
+                config["SW_line"] = task["SW_line"]
 
     # conductance_options.mu 只写入字符串标签（非数值）：
     #   fermi          -> ["Ef"]      （以费米能级为化学势）
@@ -558,6 +571,13 @@ def check_provenance(run_root, new_hash):
         )
 
 
+def matches_saved_config(saved, config):
+    # Older resolved workflows encoded SW_line=True only via their layout.
+    if uses_density_only_5775(saved) and saved["defect_layout"] == "equidistant":
+        saved = {"SW_line": True, **saved}
+    return saved == config
+
+
 def run_single_task(
     task,
     batch,
@@ -578,7 +598,7 @@ def run_single_task(
             raise ValueError(f"Existing LAMMPS inputs have no saved configuration: {run_root}")
         if phase in ("lammps", "all") and (run_root / "workflow_config.json").exists():
             saved = json.loads((run_root / "workflow_config.json").read_text(encoding="utf-8"))
-            if saved != config:
+            if not matches_saved_config(saved, config):
                 raise ValueError(f"Existing LAMMPS configuration changed: {run_root}")
         if phase == "all" and batch.get("structure_mode") == "assemble" and run_root.exists() and any(run_root.iterdir()):
             raise FileExistsError(f"assembly output already exists; refusing to overwrite: {run_root}")
@@ -937,7 +957,7 @@ def main():
             if run not in by_root:
                 raise ValueError(f"Published replica is absent from this batch: {run}; use a new data_root")
             saved = json.loads((run / 'workflow_config.json').read_text(encoding='utf-8'))
-            if saved != make_task_config(by_root[run], batch):
+            if not matches_saved_config(saved, make_task_config(by_root[run], batch)):
                 raise ValueError(f"Published LAMMPS configuration changed: {run}; use a new data_root")
             published.add(by_root[run]['task_id'])
 

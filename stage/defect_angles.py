@@ -1,5 +1,22 @@
-"""Validation and canonical form for defect anchor azimuth ranges."""
+"""Validation of defect anchor azimuths and Stone–Wales orientations."""
 import math
+
+
+def normalize_sw_direct(value):
+    if value not in ("random", "ax", "he"):
+        raise ValueError(f"SW_direct 必须为 random、ax 或 he，当前值: {value!r}")
+    return value
+
+
+def sw_direction(config):
+    mode = normalize_sw_direct(config.get("SW_direct", "random"))
+    if config.get("structure_mode") == "assemble" or "5775" not in config.get("structures", ()):
+        return "random"
+    return mode
+
+
+def sw_tag(mode):
+    return "" if mode == "random" else f"_SW_{mode}"
 
 
 def normalize_angle_range(value):

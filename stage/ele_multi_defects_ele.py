@@ -11,12 +11,14 @@ import defects
 import exporters
 import lammps_io
 import logkit as L
-from defect_angles import normalize_angle_range
-from geometry_mode import geometry_mode, uses_aligned_5775
+from defect_angles import normalize_angle_range, sw_direction, sw_tag
+from geometry_mode import geometry_mode, uses_density_only_5775
 
 
-def multi_defects_ele(tube, coords, type_list, seed=None):
+def multi_defects_ele(tube, coords, type_list, seed=None, SW_direct="random"):
     rng = np.random.default_rng(seed)
+    # Sampling an SW bond must not change subsequent defect types.
+    sw_rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(1)[0])
 
     new_tube = tube.copy()
     defect_log = []
@@ -30,13 +32,15 @@ def multi_defects_ele(tube, coords, type_list, seed=None):
         )
 
         defect_type = str(rng.choice(type_list))
+        sw_record = {}
 
         if defect_type == "MVH":
             new_tube = defects.CNT_MVH(new_tube, current_index)
         elif defect_type == "DV":
             new_tube = defects.CNT_DV(new_tube, current_index)
         elif defect_type == "5775":
-            new_tube = defects.CNT_5775(new_tube, current_index)
+            sw_record = defects.select_sw_bond(new_tube, current_index, SW_direct, sw_rng)
+            new_tube = defects.add_57(new_tube, current_index, sw_record["neighbor_index"])
         else:
             raise ValueError(f"未知缺陷类型: {defect_type}")
 
@@ -46,41 +50,31 @@ def multi_defects_ele(tube, coords, type_list, seed=None):
             "theta": theta,
             "z": z,
             "index_when_created": current_index,
+            **sw_record,
         })
 
     return new_tube, defect_log
 
 
-def aligned_5775_defects(tube, coords, indices, seed):
+def density_only_5775_defects(tube, coords, indices, seed, SW_direct="random"):
     if not indices:
         return tube.copy(), []
 
     # Plan all rotations on the pristine tube. SW rotations preserve atom indices.
     cyl = cnt_geometry.tube_to_cyl(tube)
-    neighbors = np.array([[j for _, j in defects.find_nearest(tube, i)] for i in indices])
-    centers = np.asarray(indices)[:, None] - 1
-    arc = cnt_geometry.R0 * cnt_geometry.wrap_to_pi(cyl["theta"][neighbors] - cyl["theta"][centers])
-    dz = cyl["z"][neighbors] - cyl["z"][centers]
-    angles = np.arctan2(arc, dz) % np.pi  # undirected bond in the unrolled tube
-
-    # Distance ranks can exchange places for nearly equal C–C lengths.
-    # Keep ranks that select the same bond family as at the first anchor.
-    eligible = []
-    for rank, reference in enumerate(angles[0]):
-        alignment = np.abs(np.cos(angles - reference))
-        if np.all(np.argmax(alignment, axis=1) == rank):
-            eligible.append(rank)
-    if not eligible:
-        raise ValueError("这些等分点的三个 C 近邻序号都无法在全部 5775 缺陷上保持同一键取向")
-    rank = int(np.random.default_rng(seed).choice(eligible))
+    rng = np.random.default_rng(seed)
     result = tube
     defect_log = []
     for row, (center, (theta, z)) in enumerate(zip(indices, coords)):
-        partner = int(neighbors[row, rank]) + 1
+        choice = defects.select_sw_bond(tube, center, SW_direct, rng)
+        partner = choice["neighbor_index"]
+        arc = cnt_geometry.R0 * cnt_geometry.wrap_to_pi(
+            cyl["theta"][partner - 1] - cyl["theta"][center - 1])
+        dz = cyl["z"][partner - 1] - cyl["z"][center - 1]
+        angle = float(np.rad2deg(np.arctan2(arc, dz) % np.pi))
         result = defects.add_57(result, center, partner)
         defect_log.append(dict(no=row + 1, type="5775", theta=theta, z=z,
-                               index_when_created=center, neighbor_rank=rank,
-                               neighbor_index=partner, bond_angle_deg=float(np.rad2deg(angles[row, rank]))))
+                               index_when_created=center, bond_angle_deg=angle, **choice))
     return result, defect_log
 
 
@@ -99,6 +93,7 @@ def generate_defect_coords(
     buffer_pl=None,
     defect_angle_range_deg=(0, 360),
     scattering_only=False,
+    axial_period=None,
 ):
     """
     在缺陷区内随机生成 N 个缺陷坐标。
@@ -177,7 +172,7 @@ def generate_defect_coords(
 
         candidate = [theta_atom, z_atom]
 
-        if not far_enough_from_existing(candidate, coords, min_sep):
+        if not far_enough_from_existing(candidate, coords, min_sep, axial_period):
             continue
 
         coords.append(candidate)
@@ -193,10 +188,13 @@ def generate_defect_coords(
     return coords, used_indices
 
 
-def far_enough_from_existing(candidate, existing_coords, min_sep):
+def far_enough_from_existing(candidate, existing_coords, min_sep, axial_period=None):
     theta, z = candidate
 
     for theta_old, z_old in existing_coords:
+        # The first and last anchors are also neighbors across the periodic cell.
+        if axial_period is not None:
+            z_old += round((z - z_old) / axial_period) * axial_period
         dist = cnt_geometry.cyl_distance_2d(
             theta,
             z,
@@ -336,6 +334,7 @@ def main():
     if config.get("structure_mode") == "assemble":
         main_assemble(config)
         return
+    direction = sw_direction(config)
 
     # lammps_mode: "md"（缺省，热弛豫 MD）或 "opt"（纯几何优化）。
     # opt 模式不做热运动，lammps_seed 无意义，不再强制。
@@ -408,8 +407,8 @@ def main():
     edge_margin = 1.42
 
     angle_range = config.get("defect_angle_range_deg", [0, 360])
-    equidistant = scattering_only and config.get("defect_layout") == "equidistant"
-    if equidistant:
+    layout = config.get("defect_layout") if scattering_only else None
+    if layout == "equidistant":
         defects_coord_ind, pristine_indices = equidistant_defect_coords(
             tube, N, l_def * T, angle_range, edge_margin, min_defect_sep, seed,
         )
@@ -418,6 +417,7 @@ def main():
             tube, N, T, l_PL, l_def, m, n, min_sep=min_defect_sep,
             edge_margin=edge_margin, seed=seed, buffer_pl=buffer_pl,
             defect_angle_range_deg=angle_range, scattering_only=scattering_only,
+            axial_period=l_def * T if layout == "random" else None,
         )
 
     density = len(defects_coord_ind) / (l_def * T)
@@ -444,14 +444,17 @@ def main():
         )
 
     type_list = list(config["structures"])
+    if "5775" in type_list:
+        L.info(f"5775 方向 SW_direct: {direction}")
 
-    if uses_aligned_5775(config):
-        tube_multi_defects, defect_log = aligned_5775_defects(
-            tube, defects_coord_ind, pristine_indices, seed,
+    if uses_density_only_5775(config):
+        L.info(f"5775 布点 SW_line: {layout == 'equidistant'}")
+        tube_multi_defects, defect_log = density_only_5775_defects(
+            tube, defects_coord_ind, pristine_indices, seed, SW_direct=direction,
         )
     else:
         tube_multi_defects, defect_log = multi_defects_ele(
-            tube, defects_coord_ind, type_list, seed=seed,
+            tube, defects_coord_ind, type_list, seed=seed, SW_direct=direction,
         )
 
     L.info("实际生成缺陷记录：")
@@ -464,14 +467,14 @@ def main():
             f"z={item['z']: .6f}"
         )
 
-    type_name = "_".join(type_list)
+    type_name = "_".join(type_list) + sw_tag(direction)
     folder_name = (
         f"{type_name}"
         f"_L{l_def:03d}"
         f"_{density:.4f}A-1"
     )
-    if equidistant:
-        folder_name += f"_equidistant_{config['target_defect_density_A_inv']}"
+    if layout in ("random", "equidistant"):
+        folder_name += f"_{layout}_{config['target_defect_density_A_inv']}"
 
     structures = {
         folder_name: tube_multi_defects,
@@ -526,12 +529,16 @@ def main():
         "uc_sha256": config.get("uc_sha256"),
     }
     defects_json_path = structure_root / "defects.json"
+    if "5775" in type_list:
+        defects_meta["SW_direct"] = direction
     if scattering_only:
         defects_meta["geometry_mode"] = "scattering_only"
-    if equidistant:
-        defects_meta.update(defect_layout="equidistant", l_def=l_def,
-                            length_angstrom=l_def * T,
-                            target_z_angstrom=[i * l_def * T / (N + 1) for i in range(1, N + 1)])
+    if layout in ("random", "equidistant"):
+        defects_meta.update(defect_layout=layout, l_def=l_def, length_angstrom=l_def * T)
+    if uses_density_only_5775(config):
+        defects_meta["SW_line"] = layout == "equidistant"
+    if layout == "equidistant":
+        defects_meta["target_z_angstrom"] = [i * l_def * T / (N + 1) for i in range(1, N + 1)]
     with open(defects_json_path, "w", encoding="utf-8") as f:
         json.dump(defects_meta, f, indent=2, ensure_ascii=False)
     L.info(f"defects.json -> {defects_json_path}")
