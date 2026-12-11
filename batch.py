@@ -14,7 +14,7 @@ max_parallel = 16
 
 template = {
     # "SW_direct": "random",  # 5775 旋转后与 Z 轴的夹角：ax 最小，he 最大，可在单条配置覆盖
-    # "SW_line": False,  # 仅含 5775 时，True 在缺陷区内沿 Z 等分并尽量对齐周向角，单缺陷居中
+    # "SW_layout": "z_uniform",  # 纯 5775 布点可选 random（默认）、line、z_uniform（沿用 line 的 Z 层，随机周向角）
     "defect_angle_range_deg": [0, 360],  # 缺陷锚点周向范围（度）；例如 [0, 90]
     "r_max": 6.5,
     "md_steps": 15000,

@@ -12,7 +12,7 @@ import exporters
 import lammps_io
 import logkit as L
 from defect_angles import normalize_angle_range, sw_direction, sw_tag
-from geometry_mode import density_suffix, fixed_length_sw_line, geometry_mode, uses_density_only_5775
+from geometry_mode import DENSITY_LAYOUTS, density_suffix, geometry_mode, sw_layout, uses_density_only_5775
 
 
 def multi_defects_ele(tube, coords, type_list, seed=None, SW_direct="random"):
@@ -209,8 +209,8 @@ def far_enough_from_existing(candidate, existing_coords, min_sep, axial_period=N
 
 
 def equidistant_defect_coords(tube, count, length, angle_range, edge_margin, min_sep, seed,
-                              *, z_start=0.0, periodic_z=True):
-    """Snap the interior division points to carbon sites near a common azimuth."""
+                              *, z_start=0.0, periodic_z=True, randomize_theta=False):
+    """Find the line anchors, optionally resampling within their actual Z layers."""
     if count == 0:
         return [], []
     start, end = normalize_angle_range(angle_range)
@@ -236,18 +236,20 @@ def equidistant_defect_coords(tube, count, length, angle_range, edge_margin, min
         cutoff = max(1.42, dz[sites].min()) + 1e-9
         groups.append(sites[dz[sites] <= cutoff])
 
+    def separated_sites(sites, other):
+        dz = np.abs(z[sites] - z[other])
+        if periodic_z:
+            dz = np.minimum(dz, length - dz)
+        arc = cnt_geometry.R0 * cnt_geometry.wrap_to_pi(theta[sites] - theta[other])
+        return sites[arc**2 + dz**2 >= min_sep**2 - 1e-10]
+
     best_indices = None
     best_score = None
     for first in np.random.default_rng(seed).permutation(groups[0]):
         chosen = [first]
         for sites, target in zip(groups[1:], targets[1:]):
             for prev in reversed(chosen):
-                dz = np.abs(z[sites] - z[prev])
-                # Only a free scattering supercell joins its two ends.
-                if periodic_z:
-                    dz = np.minimum(dz, length - dz)
-                arc = cnt_geometry.R0 * cnt_geometry.wrap_to_pi(theta[sites] - theta[prev])
-                sites = sites[arc**2 + dz**2 >= min_sep**2 - 1e-10]
+                sites = separated_sites(sites, prev)
             if not len(sites):
                 break
             angles = np.abs(cnt_geometry.wrap_to_pi(theta[sites] - theta[first]))
@@ -262,6 +264,23 @@ def equidistant_defect_coords(tube, count, length, angle_range, edge_margin, min
                 best_indices, best_score = chosen, score
     if best_indices is None:
         raise ValueError(f"无法在 {count} 个等分点附近以至少 {min_sep} Å 的间距放置缺陷")
+    if randomize_theta:
+        # Use a separate stream so changing the azimuth cannot change SW bond draws.
+        rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(1)[0])
+        locked = 0
+        for row in rng.permutation(count):
+            anchor = best_indices[row]
+            sites = groups[row]
+            sites = sites[np.abs(z[sites] - z[anchor]) <= 1e-9]
+            # Keep a feasible placement throughout, including unvisited layers.
+            for j, other in enumerate(best_indices):
+                if j != row:
+                    sites = separated_sites(sites, other)
+            if len(sites) == 1:
+                locked += 1
+            best_indices[row] = int(rng.choice(sites))
+        if locked:
+            L.warn(f"z_uniform 有 {locked}/{count} 个锚点在原 Z 层内只有一个满足角度和间距的碳位点")
     return [[float(theta[i]), float(z[i])] for i in best_indices], [int(i + 1) for i in best_indices]
 
 
@@ -411,8 +430,8 @@ def main():
 
     angle_range = config.get("defect_angle_range_deg", [0, 360])
     layout = config.get("defect_layout")
-    fixed_line = fixed_length_sw_line(config)
-    equidistant = fixed_line or layout == "equidistant"
+    placement = sw_layout(config)
+    equidistant = placement != "random" or layout == "equidistant"
     # The nominal defect region excludes both leads and the full buffers,
     # including any buffer cells released for relaxation.
     z_start = 0.0 if scattering_only else cnt_geometry.fixed_pl_per_side(m, n, buffer_pl) * l_PL * T
@@ -420,6 +439,7 @@ def main():
         defects_coord_ind, pristine_indices = equidistant_defect_coords(
             tube, N, l_def * T, angle_range, edge_margin, min_defect_sep, seed,
             z_start=z_start, periodic_z=scattering_only,
+            randomize_theta=placement == "z_uniform",
         )
     else:
         defects_coord_ind, pristine_indices = generate_defect_coords(
@@ -456,8 +476,8 @@ def main():
     if "5775" in type_list:
         L.info(f"5775 方向 SW_direct: {direction}")
 
-    if fixed_line or uses_density_only_5775(config):
-        L.info(f"5775 布点 SW_line: {equidistant}")
+    if placement != "random" or uses_density_only_5775(config):
+        L.info(f"5775 布点 SW_layout: {placement}")
         tube_multi_defects, defect_log = apply_5775_at_anchors(
             tube, defects_coord_ind, pristine_indices, seed, SW_direct=direction,
         )
@@ -476,7 +496,7 @@ def main():
             f"z={item['z']: .6f}"
         )
 
-    type_name = "_".join(type_list) + sw_tag(direction, fixed_line)
+    type_name = "_".join(type_list) + sw_tag(direction, layout="random" if layout else placement)
     folder_name = (
         f"{type_name}"
         f"_L{l_def:03d}"
@@ -543,12 +563,14 @@ def main():
         defects_meta["SW_direct"] = direction
     if scattering_only:
         defects_meta["geometry_mode"] = "scattering_only"
-    if layout in ("random", "equidistant"):
+    if layout in DENSITY_LAYOUTS:
         defects_meta["defect_layout"] = layout
-    if fixed_line or layout in ("random", "equidistant"):
+    if equidistant or layout == "random":
         defects_meta.update(l_def=l_def, length_angstrom=l_def * T)
     if set(type_list) == {"5775"}:
-        defects_meta["SW_line"] = equidistant
+        defects_meta["SW_layout"] = placement
+        if placement != "z_uniform":
+            defects_meta["SW_line"] = placement == "line"
     if equidistant:
         defects_meta["z_start_angstrom"] = z_start
         defects_meta["target_z_angstrom"] = [

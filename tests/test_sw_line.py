@@ -207,3 +207,89 @@ def test_fixed_line_scope_and_resume(tmp_path, monkeypatch):
                                       "--root", str(tmp_path), "--phase", "lammps"])
     with pytest.raises(ValueError, match="SW_line"):
         run_multi.main()
+
+
+@pytest.mark.parametrize("mode", ["with_electrodes", "scattering_only"])
+@pytest.mark.parametrize("auto", [False, True])
+def test_z_uniform_preserves_actual_line_layers(tmp_path, monkeypatch, mode, auto):
+    size = dict(defect_density=0.18) if auto else dict(l_def=12, N_defects=4)
+    entry = dict(m=16, n=2 if auto else 0, structures=["5775"], replicas=1, **size)
+    raw = dict(geometry_mode=mode, temperatures=[300], base_structure_seed=41,
+               template=dict(md_steps=0, SW_layout="z_uniform", SW_direct="ax"),
+               configs=[dict(entry, SW_line=True), entry, dict(entry, SW_layout="random")])
+    batch = batch_config._validate_batch(raw, tmp_path / "batch.py")
+    tasks = batch_generate.build_tasks(batch, tmp_path)
+    line, uniform, random = [batch_generate.make_task_config(t, batch) for t in tasks]
+    assert len({t["run_root"] for t in tasks}) == 3
+    assert len({compute_negf_config_hash(c) for c in (line, uniform, random)}) == 3
+    assert uniform["SW_layout"] == "z_uniform"
+    assert "z_uniform" in tasks[1]["folder_name"]
+    baseline, _ = generate(monkeypatch, line)
+    meta, atoms = generate(monkeypatch, uniform)
+    assert meta["folder_name"] == tasks[1]["folder_name"]
+    assert meta["SW_layout"] == "z_uniform"
+    assert baseline["target_z_angstrom"] == meta["target_z_angstrom"]
+    before, after = baseline["defect_log"], meta["defect_log"]
+    z = np.array([r["z"] for r in after])
+    np.testing.assert_allclose(z, [r["z"] for r in before], rtol=0, atol=1e-9)
+    assert any(a["index_when_created"] != b["index_when_created"] for a, b in zip(before, after))
+    assert np.ptp([r["theta"] for r in after]) > 0.5
+    assert all(r["rotated_angle_deg"] < 31 for r in after)
+    repeated, again = generate(monkeypatch, uniform)
+    assert repeated == meta
+    np.testing.assert_allclose(again.positions, atoms.positions)
+    # A change in bond direction must not affect the placement stream.
+    other, _ = generate(monkeypatch, dict(uniform, SW_direct="he"))
+    assert [r["index_when_created"] for r in other["defect_log"]] == [
+        r["index_when_created"] for r in after]
+
+
+def test_z_uniform_range_seed_and_minimum_spacing():
+    tube = geometry.clean_cnt_by_shift_wrap_anchor(geometry.build_unit_cnt(16, 0)) * (1, 1, 12)
+    geometry.set_reference_cyl(tube)
+    args = (tube, 4, tube.cell[2, 2], [310, 410], 1.42, 4.26)
+    samples = set()
+    for seed in range(6):
+        coords, indices = generator.equidistant_defect_coords(*args, seed, randomize_theta=True)
+        samples.add(tuple(indices))
+        assert all((np.degrees(theta) - 310) % 360 <= 100 for theta, _ in coords)
+    assert len(samples) > 1
+
+    # In this dense case some original Z gaps are shorter than the surface
+    # distance threshold. Reassigning angles must still respect both constraints.
+    tube = geometry.clean_cnt_by_shift_wrap_anchor(geometry.build_unit_cnt(16, 2))
+    geometry.set_reference_cyl(tube)
+    length = tube.cell[2, 2]
+    args = (tube, 6, length, [0, 360], 1.42, 4.26, 42)
+    line, _ = generator.equidistant_defect_coords(*args)
+    uniform, _ = generator.equidistant_defect_coords(*args, randomize_theta=True)
+    np.testing.assert_allclose(np.diff(np.array(line)[:, 1]), np.diff(np.array(uniform)[:, 1]), atol=1e-9)
+    for i, coord in enumerate(uniform):
+        assert generator.far_enough_from_existing(coord, uniform[:i], 4.26 - 1e-9, length)
+
+
+def test_layout_compatibility_and_conflicts(tmp_path, monkeypatch):
+    entry = dict(m=16, n=0, l_def=12, N_defects=3, structures=["5775"], replicas=1)
+    for legacy, layout in ((True, "line"), (False, "random")):
+        old = dict(entry, SW_line=legacy)
+        new = dict(entry, SW_layout=layout)
+        assert compute_negf_config_hash(old) == compute_negf_config_hash(new)
+    for invalid in (dict(SW_layout="typo"), dict(SW_layout=None),
+                    dict(SW_layout="z_uniform", SW_line=True)):
+        with pytest.raises(ValueError, match="SW_layout"):
+            batch_config.validate_config_entry(dict(entry, **invalid), 0, tmp_path / "batch.json")
+    raw = dict(temperatures=[300], template=dict(SW_line=True, md_steps=0),
+               configs=[dict(entry, SW_layout="z_uniform")])
+    batch = batch_config._validate_batch(raw, tmp_path / "batch.json")
+    task, = batch_generate.build_tasks(batch, tmp_path)
+    cfg = batch_generate.make_task_config(task, batch)
+    assert cfg["SW_layout"] == "z_uniform"
+    assert "SW_line" not in cfg
+    generate(monkeypatch, cfg)
+    root = task["run_root"]
+    path = root / "other_config.json"
+    path.write_text(json.dumps(dict(cfg, SW_layout="line")), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["run_multi.py", "--config", str(path),
+                                      "--root", str(root), "--phase", "lammps"])
+    with pytest.raises(ValueError, match="SW_layout"):
+        run_multi.main()

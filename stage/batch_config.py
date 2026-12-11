@@ -147,7 +147,7 @@ from pathlib import Path
 from uc_source import read_poscar_metadata
 import assemble
 from defect_angles import normalize_angle_range, normalize_sw_direct
-from geometry_mode import density_layout, geometry_mode
+from geometry_mode import DENSITY_LAYOUTS, density_layout, geometry_mode, read_sw_layout
 from negf_settings import normalize_e_fermi
 
 
@@ -275,7 +275,7 @@ def resolve_scattering_config(config):
     uc = (read_poscar_metadata(config["uc_file"])["length_angstrom"] if config.get("uc_file")
           else uc_length(*config["chirality"]))
     units, count = scattering_dimensions(density, uc)
-    layout = density_layout(config["structures"], config.get("SW_line", False))
+    layout = density_layout(config["structures"], read_sw_layout(config))
     return dict(config, l_def=units, N_defects=count, defect_layout=layout,
                 target_defect_density_A_inv=density)
 
@@ -392,6 +392,7 @@ def validate_config_entry(
     default_uc_file=None,
     scattering_only=False,  # Kept for existing callers. Both geometries now support automatic length.
     default_sw_line=False,
+    default_sw_layout=None,
 ):
     """校验单个物理配置条目，返回补齐 chirality 后的新 dict。"""
     if not isinstance(entry, dict):
@@ -568,11 +569,14 @@ def validate_config_entry(
         entry_cache = None
 
     out = dict(entry)
-    sw_line = _require_bool(entry.get("SW_line", default_sw_line), f"configs[{index}].SW_line", path)
+    default_layout = default_sw_layout or ("line" if default_sw_line else "random")
+    placement = read_sw_layout(entry, default_layout)
     if auto_length:
-        out["defect_layout"] = density_layout(structures, sw_line)
+        out["defect_layout"] = density_layout(structures, placement)
     if set(structures) == {"5775"}:
-        out["SW_line"] = sw_line
+        out["SW_layout"] = placement
+        if placement != "z_uniform":
+            out["SW_line"] = placement == "line"
     if "e_fermi" in entry:
         out["e_fermi"] = normalize_e_fermi(entry["e_fermi"])
     out["m"] = m
@@ -860,8 +864,7 @@ def _validate_batch(raw, path):
     template["defect_angle_range_deg"] = normalize_angle_range(template["defect_angle_range_deg"])
     if "SW_direct" in template:
         template["SW_direct"] = normalize_sw_direct(template["SW_direct"])
-    if "SW_line" in template:
-        _require_bool(template["SW_line"], "template.SW_line", path)
+    default_layout = read_sw_layout(template)
     _require_bool(template["save_self_energy"], "template.save_self_energy", path)
     template["defect_count_mode"] = _require_defect_count_mode(
         template["defect_count_mode"], "template.defect_count_mode", path
@@ -946,7 +949,7 @@ def _validate_batch(raw, path):
                 entry, i, path,
                 default_defect_count_mode=template["defect_count_mode"],
                 default_uc_file=template["uc_file"],
-                default_sw_line=template.get("SW_line", False),
+                default_sw_layout=default_layout,
             ) for i, entry in enumerate(configs_raw)
         ]
 
@@ -1181,7 +1184,7 @@ def format_resolution_table(configs):
                 f"({(actual_length / target_length - 1) * 100:+.1f}%); "
                 if target_length is not None
                 else f"{length_field}={units}（自动，{actual_length:.1f} Å）; "
-                if cfg.get("defect_layout") in ("random", "equidistant")
+                if cfg.get("defect_layout") in DENSITY_LAYOUTS
                 else f"{length_field}={units}（手写，{actual_length:.1f} Å）; "
             )
             + density_text

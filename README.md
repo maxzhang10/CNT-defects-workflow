@@ -33,10 +33,21 @@ CHIRAL_CONFIGS = [
 
 ### 5775 缺陷布点
 
-当 `structures=["5775"]` 时，`SW_line` 控制锚点位置，`SW_direct` 独立控制选键。两者都可以在 `template`、单条配置或单次运行的 JSON 中设置，单条配置覆盖模板。Python 使用 `True` / `False`，JSON 使用 `true` / `false`。
+当 `structures=["5775"]` 时，`SW_layout` 控制锚点位置，`SW_direct` 独立控制选键。两个参数都可以在 `template`、单条配置或单次运行的 JSON 中设置，单条配置覆盖模板。
 
-- `SW_line=False`（缺省）随机采样周向角和 Z 坐标。
-- `SW_line=True` 时，零缺陷保留完整管。单缺陷选离缺陷区中心最近的可用碳原子。多缺陷在各等分点附近选取碳原子，优先让周向角集中，再减小轴向偏差。
+- `"random"`（缺省）随机采样周向角和 Z 坐标，等价于原来的 `SW_line=False`。
+- `"line"` 等价于 `SW_line=True`。单缺陷选择离缺陷区中心最近的可用碳原子。多缺陷在各等分点附近选取碳原子，优先让周向角集中，再减小轴向偏差。
+- `"z_uniform"` 先用相同的结构 seed 生成 `line` 锚点，再在每个锚点的实际 Z 层内，从满足角度和间距约束的碳位点中随机选一个。层内 Z 容差为 10⁻⁹ Å。每对锚点的轴向间距与 `line` 一致。若某层只有一个可用位点，程序保留该点并在日志中提示。
+
+同一条配置中使用 `SW_layout` 或旧参数 `SW_line` 即可。若两者同时出现且含义冲突，程序会报错。下面的配置可在相同轴向分布和选键规则下比较两种周向分布。
+
+```python
+CHIRAL_CONFIGS = [
+    dict(m=16, n=0, l_def=12, N_defects=4, structures=["5775"],
+         SW_direct="ax", SW_layout=layout, replicas=1)
+    for layout in ("line", "z_uniform")
+]
+```
 
 带电极和纯散射区均可使用 `l_def` 或 `length_angstrom` 搭配 `N_defects` 或 `defect_density`。例如下面的带电极配置生成两种手性各五个结构。
 
@@ -54,7 +65,7 @@ CHIRAL_CONFIGS = [
 
 缺陷区长度为 `L = l_def × T`。第 `i` 个目标锚点位于 `z₀ + i × L / (N + 1)`。带电极时，`z₀` 是左电极和整个左缓冲区的总长度，`release_uc` 不改变该边界。纯散射区从 0 开始，计算等分锚点间距时考虑 Z 方向周期性。两种模式均保留 1.42 Å 端部边距、4.26 Å 最小中心间距和 `defect_angle_range_deg`。混合缺陷及拼装模式不受此开关影响。
 
-指定长度且开启等分布点时，目录名增加 `_line`，例如 `5775_SW_ax_line_L003_0.0782A-1`。`defects.json` 中的 `z_start_angstrom` 和 `target_z_angstrom` 使用完整结构的 Z 坐标，`defect_log` 记录旋转前实际锚点的周向角和 Z 坐标。居中约束作用于初始锚点，后续优化或 MD 允许原子移动。
+指定长度且开启等分布点时，目录名增加 `_line` 或 `_z_uniform`。`defects.json` 中的 `z_start_angstrom` 和 `target_z_angstrom` 使用完整结构的 Z 坐标，`defect_log` 记录旋转前实际锚点的周向角和 Z 坐标。布点约束作用于初始锚点，后续优化或 MD 允许原子移动。
 
 ### 按浓度自动选择缺陷区长度和缺陷数
 
@@ -78,7 +89,7 @@ CHIRAL_CONFIGS = [
 
 自动长度模式固定使用 `same_count`，会忽略模板中的 `balanced_count`。单条配置请省略 `defect_count_mode` 或使用 `"same_count"`。必须精确指定原胞数时可直接使用 `l_def` 和 `N_defects`。
 
-仅填浓度的纯 5775 结构同样支持 `SW_line`。
+仅填浓度的纯 5775 结构同样支持三种 `SW_layout`。
 
 ```python
 geometry_mode = "scattering_only"
@@ -88,9 +99,9 @@ CHIRAL_CONFIGS = [
 ]
 ```
 
-自动选长度时，纯散射区目录后缀为 `_random_<目标浓度>` 或 `_equidistant_<目标浓度>`。带电极时在该后缀前增加 `_electrodes`，例如 `5775_SW_ax_L009_0.0261A-1_electrodes_equidistant_0.023`。其他缺陷类型及混合缺陷在自动选长度模式下仍按原规则等分。
+自动选长度时，纯散射区目录后缀为 `_random_<目标浓度>`、`_equidistant_<目标浓度>`（line）或 `_z_uniform_<目标浓度>`。带电极时在该后缀前增加 `_electrodes`，例如 `5775_SW_ax_L009_0.0261A-1_electrodes_equidistant_0.023`。其他缺陷类型及混合缺陷在自动选长度模式下仍按原规则等分。
 
-每个 replica 的结构 seed 控制随机抽样。`defects.json` 的 `defect_log` 记录实际锚点，只有等分布局记录 `target_z_angstrom`。自动选长度的纯 5775 结构还会记录 `SW_line` 和旋转前的 `bond_angle_deg`（在展开管面上从 +Z 朝周向测量，按 180° 等价）。
+每个 replica 的结构 seed 控制随机抽样。`defects.json` 的 `defect_log` 记录实际锚点，只有等分布局记录 `target_z_angstrom`。自动选长度的纯 5775 结构还会记录 `SW_layout` 和旋转前的 `bond_angle_deg`（在展开管面上从 +Z 朝周向测量，按 180° 等价）。
 
 ### 在 CPU 集群计算纯散射区能带
 

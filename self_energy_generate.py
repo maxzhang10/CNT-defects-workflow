@@ -136,15 +136,16 @@ def build_tasks(
     # stage 目录已由 load_cnt_geometry 加入 sys.path。
     import batch_config as bc
     from defect_angles import sw_direction, sw_tag
-    from geometry_mode import density_suffix, fixed_length_sw_line
+    from geometry_mode import density_suffix, read_sw_layout, sw_layout, sw_layout_fields
 
+    default_layout = read_sw_layout(TEMPLATE)
     for index, cfg in enumerate(CHIRAL_CONFIGS):
         layout = None
         auto_density = None
         if "defect_density" in cfg and "l_def" not in cfg and "length_angstrom" not in cfg:
             resolved = bc.validate_config_entry(
                 dict(cfg, replicas=lammps_repeats), index, Path(__file__).resolve(),
-                default_uc_file=TEMPLATE.get("uc_file"), default_sw_line=TEMPLATE.get("SW_line", False),
+                default_uc_file=TEMPLATE.get("uc_file"), default_sw_layout=default_layout,
             )
             layout = resolved["defect_layout"]
             auto_density = resolved["_resolution"]["defect_density"]
@@ -153,7 +154,7 @@ def build_tasks(
             cfg.pop("defect_density")
         settings = {**TEMPLATE, **cfg}
         direction = sw_direction(settings)
-        fixed_line = fixed_length_sw_line(settings)
+        placement = sw_layout(cfg, default_layout)
         conductance_mode = bc.conductance_mode_for_chirality(cfg["m"], cfg["n"])
         save_self_energy = cfg.get(
             "save_self_energy", TEMPLATE["save_self_energy"]
@@ -306,7 +307,7 @@ def build_tasks(
                 l_def=l_def,
                 density=configuration_density,
                 uc_sha256=uc_sha256,
-                sw_suffix=sw_tag(direction, fixed_line),
+                sw_suffix=sw_tag(direction, layout="random" if layout else placement),
             )
             folder_name += density_suffix(layout, auto_density, scattering_only=False)
 
@@ -382,7 +383,8 @@ def build_tasks(
                     "ensemble_actual_density": ensemble_actual_density,
                     "structures": structures,
                     "SW_direct": direction,
-                    "SW_line": fixed_line or (layout == "equidistant" and set(structures) == {"5775"}),
+                    "SW_layout": placement,
+                    **sw_layout_fields(placement, density_only=True),
                     "density": configuration_density,
                     "folder_name": folder_name,
                     "replica": replica,
@@ -412,13 +414,16 @@ def make_task_config(task):
     data_root 保留整个批次的数据根目录；
     structure_root 和 run_multi.py 的 --root 都指向具体 replica 目录。
     """
+    from geometry_mode import sw_layout, sw_layout_fields
+
     config = copy.deepcopy(TEMPLATE)
     config.pop("SW_direct", None)
     config.pop("SW_line", None)
+    config.pop("SW_layout", None)
     if task.get("defect_layout"):
         config["defect_layout"] = task["defect_layout"]
-    if task.get("SW_line") or task.get("defect_layout") == "random":
-        config["SW_line"] = task["SW_line"]
+    if set(task["structures"]) == {"5775"}:
+        config.update(sw_layout_fields(sw_layout(task), bool(task.get("defect_layout"))))
     if task.get("SW_direct", "random") != "random":
         config["SW_direct"] = task["SW_direct"]
 

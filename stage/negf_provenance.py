@@ -25,7 +25,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 from defect_angles import normalize_angle_range, sw_direction
-from geometry_mode import fixed_length_sw_line
+from geometry_mode import sw_layout, sw_layout_fields
 
 
 # 影响 negf.out.pth 的 workflow_config 参数：
@@ -96,8 +96,8 @@ def compute_negf_config_hash(config: Mapping[str, Any]) -> str:
         direction = sw_direction(config)
         if direction != "random":
             subset["SW_direct"] = direction
-        if fixed_length_sw_line(config):
-            subset["SW_line"] = True
+        if config.get("defect_layout") is None:
+            subset.update(sw_layout_fields(sw_layout(config)))
         angle_range = normalize_angle_range(config.get("defect_angle_range_deg", [0, 360]))
         # Full-circle defaults must retain hashes produced before this option existed.
         if angle_range != [0, 360]:

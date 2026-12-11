@@ -15,7 +15,7 @@ import logkit as L
 from slurm_utils import SlurmQueryError, wait_for_jobs, check_flags, get_stage_state
 from negf_provenance import result_is_readable
 import cnt_geometry
-from geometry_mode import fixed_length_sw_line, geometry_mode, uses_density_only_5775
+from geometry_mode import DENSITY_LAYOUTS, geometry_mode, sw_layout, uses_density_only_5775
 from defect_angles import sw_direction
 from cluster_inputs import input_directory, validate_templates
 
@@ -717,14 +717,15 @@ def main():
                 raise ValueError(f"已有 LAMMPS 结构的 geometry_mode 与配置不符: {root}")
             if saved.get("SW_direct", "random") != direction:
                 raise ValueError(f"已有 LAMMPS 结构的 SW_direct 与配置不符: {root}")
-            if config.get("defect_layout") is None and saved.get("SW_line", False) != fixed_length_sw_line(config):
-                raise ValueError(f"已有 LAMMPS 结构的 SW_line 与配置不符: {root}")
+            placement = sw_layout(config)
+            if config.get("defect_layout") is None and sw_layout(saved) != placement:
+                raise ValueError(f"已有 LAMMPS 结构的 SW_layout / SW_line 与配置不符: {root}")
             if saved.get("defect_layout") != config.get("defect_layout") or (
-                config.get("defect_layout") in ("random", "equidistant") and
+                config.get("defect_layout") in DENSITY_LAYOUTS and
                 saved.get("target_defect_density_A_inv") != config.get("target_defect_density_A_inv")
             ):
                 raise ValueError(f"已有 LAMMPS 结构的缺陷布局或目标浓度与配置不符: {root}")
-            if (uses_density_only_5775(config) or fixed_length_sw_line(config)) and config["N_defects"] > 1:
+            if (uses_density_only_5775(config) or placement != "random") and config["N_defects"] > 1:
                 records = saved.get("defect_log", [])
                 ranks = {record.get("neighbor_rank") for record in records}
                 if len(records) != config["N_defects"] or not ranks <= {0, 1, 2}:
