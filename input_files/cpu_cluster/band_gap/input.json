@@ -14,11 +14,15 @@
     },
     "solver_options": {
       "method": "shift-invert",
-      "backend": "superlu",
+      "backend": "zhetrf",
       "dense_limit": 1000,
       "edge_tol": 1e-05,
       "energy_bounds": [-10.0, 10.0],
-      "energy_shift": null
+      "energy_shift": null,
+      "zhetrf_max_n": 4096,
+      "zhetrf_max_workspace_mib": 1024,
+      "shift_hint_policy": "gap_window",
+      "bloch_assembly": "grouped"
     },
     "k_options": {
       "initial_nk": 9,
@@ -32,7 +36,16 @@
       "all_bands": false,
       "plot": true,
       "plot_nk": 0,
-      "plot_window": null
+      "plot_window": null,
+      "effective_mass": true
+    },
+    "effective_mass_options": {
+      "relative_tol": 0.05,
+      "absolute_tol": 0.01,
+      "position_tol": 1e-02,
+      "initial_half_width": null,
+      "max_refinements": 4,
+      "sampling_strategy": "five_point"
     },
     "cache_options": {
       "use_saved": true,
