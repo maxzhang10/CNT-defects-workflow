@@ -14,6 +14,13 @@ if [[ -n "${CNT_BAND_GAP_SETUP:-}" ]]; then
 fi
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-${OMP_NUM_THREADS:-1}}"
 export OPENBLAS_NUM_THREADS="$OMP_NUM_THREADS"
-dpnegf run input.json -i nnenv.ep181.pth -o output -stu *.xyz 
+shopt -s nullglob dotglob
+models=(./*.pth)
+structures=(./*.xyz)
+if (( ${#models[@]} != 1 || ${#structures[@]} != 1 )); then
+    echo "Expected one .pth model and one .xyz structure in $PWD" >&2
+    exit 1
+fi
+dpnegf run input.json -i "${models[0]}" -o output -stu "${structures[0]}"
 test -s output/results/gap.json
 touch band_gap_done.flag

@@ -3,8 +3,6 @@ import hashlib
 import json
 import math
 import os
-import re
-import shlex
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -27,19 +25,10 @@ def prepare_inputs(leaf, xyz, templates):
     nel_atom = options["task_options"]["occupation_options"]["nel_atom"]
     if "H" in atoms.get_chemical_symbols():
         nel_atom["H"] = 1.0
-    script = (templates / "run.py").read_text(encoding="utf-8")
-    script, count = re.subn(r"^NEL_ATOM[ \t]*=.*$", lambda _: f"NEL_ATOM = {nel_atom!r}",
-                            script, flags=re.MULTILINE)
-    if count != 1:
-        raise ValueError(f"Expected one NEL_ATOM assignment in {templates / 'run.py'}")
     config = json.dumps(options, ensure_ascii=False, indent=2).encode("utf-8")
     launcher = (templates / "run.sh").read_text(encoding="utf-8")
-    if launcher.count("__BAND_GAP_INPUTS__") != 1:
-        raise ValueError(f"Expected one __BAND_GAP_INPUTS__ placeholder in {templates / 'run.sh'}")
-    arguments = shlex.join(["--model", "./" + model.name, "--structure", "./" + xyz.name])
-    launcher = launcher.replace("__BAND_GAP_INPUTS__", arguments)
     fingerprint = {xyz.name: digest(xyz), model.name: digest(model)}
-    generated = {"input.json": config, "run.py": script.encode("utf-8"), "run.sh": launcher.encode("utf-8")}
+    generated = {"input.json": config, "run.sh": launcher.encode("utf-8")}
     fingerprint.update({name: hashlib.sha256(data).hexdigest() for name, data in generated.items()})
     if leaf.exists():
         previous = json.loads((leaf / "band_gap_inputs.json").read_text(encoding="utf-8"))
