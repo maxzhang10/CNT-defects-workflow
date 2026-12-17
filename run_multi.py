@@ -16,7 +16,7 @@ from slurm_utils import SlurmQueryError, wait_for_jobs, check_flags, get_stage_s
 from negf_provenance import result_is_readable
 import cnt_geometry
 from geometry_mode import DENSITY_LAYOUTS, geometry_mode, sw_layout, uses_density_only_5775
-from defect_angles import sw_direction
+from defect_angles import format_defect_record, sw_direction
 from cluster_inputs import input_directory, validate_templates
 
 def run_cmd(cmd, dry_run=False, env=None, cwd=None):
@@ -731,6 +731,10 @@ def main():
                 if len(records) != config["N_defects"] or not ranks <= {0, 1, 2}:
                     raise ValueError(f"已有多 5775 结构的近邻序号记录缺失或无效，请使用新目录生成: {root}")
             L.skip('Resume existing LAMMPS inputs')
+            # batch_generate reopens workflow.log in write mode on each run.
+            for record in saved.get("defect_log", []):
+                if "sw_orientation" in record:
+                    L.info(format_defect_record(record))
         else:
             if run_lammps:
                 validate_templates(config.get('lammps_device', 'gpu'), 'lammps',

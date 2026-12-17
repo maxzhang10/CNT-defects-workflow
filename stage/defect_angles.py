@@ -22,6 +22,19 @@ def sw_tag(mode, line=False, *, layout=None):
     return direction if layout == "random" else f"{direction}_{layout}"
 
 
+def format_defect_record(item):
+    """Use the same initial geometry in new and resumed replica logs."""
+    line = (
+        f"  #{item['no']:02d} type={item['type']:>4s}, "
+        f"index={item['index_when_created']:5d}, "
+        f"theta={item['theta']: .6f}, z={item['z']: .6f}"
+    )
+    if "sw_orientation" in item:
+        line += (f", sw_orientation={item['sw_orientation']}, "
+                 f"rotated_angle_deg={item['rotated_angle_deg']:.6f}")
+    return line
+
+
 def normalize_angle_range(value):
     if (not isinstance(value, (list, tuple)) or len(value) != 2
             or any(isinstance(x, bool) or not isinstance(x, (int, float))

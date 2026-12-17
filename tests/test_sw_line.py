@@ -33,6 +33,45 @@ def generate(monkeypatch, config):
             read(root / "lammps/POSCAR"))
 
 
+@pytest.mark.parametrize("m,auto", [(16, False), (17, True)])
+def test_fully_random_sw_replica_log(tmp_path, monkeypatch, capsys, m, auto):
+    size = dict(defect_density=0.18) if auto else dict(l_def=12, N_defects=4)
+    entry = dict(m=m, n=0, structures=["5775"], replicas=1, **size)
+    raw = dict(temperatures=[300], base_structure_seed=41,
+               template=dict(md_steps=0, buffer_pl=2), configs=[entry])
+    batch = batch_config._validate_batch(raw, tmp_path / "batch.py")
+    task, = batch_generate.build_tasks(batch, tmp_path)
+    config = batch_generate.make_task_config(task, batch)
+    meta, atoms = generate(monkeypatch, config)
+    assert meta["SW_direct"] == meta["SW_layout"] == "random"
+    records = meta["defect_log"]
+    assert len(records) == config["N_defects"] > 1
+    rng = np.random.default_rng(42 if auto else np.random.SeedSequence(42).spawn(1)[0])
+    assert [r["neighbor_rank"] for r in records] == rng.integers(3, size=len(records)).tolist()
+
+    def logged_bonds():
+        return [line.split("#", 1)[1] for line in capsys.readouterr().out.splitlines()
+                if "sw_orientation=" in line]
+
+    lines = logged_bonds()
+    assert len(lines) == len(records)
+    for record, line in zip(records, lines):
+        i, j = record["index_when_created"] - 1, record["neighbor_index"] - 1
+        bond = atoms.positions[j] - atoms.positions[i]
+        angle = np.degrees(np.arccos(abs(bond[2]) / np.linalg.norm(bond)))
+        assert record["rotated_angle_deg"] == pytest.approx(angle, abs=1e-5)
+        expected = "ax" if angle < 31 else "he"
+        assert record["sw_orientation"] == expected
+        assert line.startswith(f"{record['no']:02d} type=5775")
+        assert line.endswith(f"sw_orientation={expected}, rotated_angle_deg={record['rotated_angle_deg']:.6f}")
+
+    root = task["run_root"]
+    monkeypatch.setattr(sys, "argv", ["run_multi.py", "--config", str(root / "workflow_config.json"),
+                                     "--root", str(root), "--phase", "lammps", "--dry-run"])
+    run_multi.main()
+    assert logged_bonds() == lines
+
+
 @pytest.mark.parametrize("m", [16, 17])
 @pytest.mark.parametrize("auto", [False, True])
 def test_electrode_sweep_centers_and_pristine_leads(tmp_path, monkeypatch, m, auto):

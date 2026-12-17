@@ -108,7 +108,8 @@ def add_57(tube, ind1, ind2):
     return new_tube
 
 
-def select_sw_bond(tube, center, SW_direct="random", rng=None, neighbor_rank=None):
+def select_sw_bond(tube, center, SW_direct="random", rng=None, neighbor_rank=None, *,
+                   classify_random=False):
     """Select by the final undirected bond angle, independent of atom ordering."""
     mode = normalize_sw_direct(SW_direct)
     neighbors = find_nearest(tube, center)
@@ -120,7 +121,9 @@ def select_sw_bond(tube, center, SW_direct="random", rng=None, neighbor_rank=Non
         neighbor_rank = int(rng.integers(len(neighbors)))
 
     candidates = []
-    ranks = range(len(neighbors)) if neighbor_rank is None else [int(neighbor_rank)]
+    ranks = range(len(neighbors))
+    if neighbor_rank is not None and not classify_random:
+        ranks = [int(neighbor_rank)]
     for rank in ranks:
         partner = int(neighbors[rank][1]) + 1
         _, radial, bond = _sw_rotation(tube, center, partner)
@@ -135,6 +138,15 @@ def select_sw_bond(tube, center, SW_direct="random", rng=None, neighbor_rank=Non
                                rotated_angle_deg=angle, tilt_sign=tilt))
     if len(candidates) == 1:
         return candidates[0]
+    if mode == "random":
+        # Keep the sampled bond, including either tilt of a symmetry-related pair.
+        # For a third distinct angle, use the closer of the local ax/he extrema.
+        selected = candidates[neighbor_rank]
+        angles = [c["rotated_angle_deg"] for c in candidates]
+        angle = selected["rotated_angle_deg"]
+        ax_distance, he_distance = angle - min(angles), max(angles) - angle
+        selected["sw_orientation"] = "ax" if ax_distance <= he_distance + 1e-6 else "he"
+        return selected
     extremum = min if mode == "ax" else max
     target = extremum(c["rotated_angle_deg"] for c in candidates)
     # Allow for roundoff when symmetry gives two equal and opposite tilts.

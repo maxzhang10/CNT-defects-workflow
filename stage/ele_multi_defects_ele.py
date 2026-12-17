@@ -11,7 +11,7 @@ import defects
 import exporters
 import lammps_io
 import logkit as L
-from defect_angles import normalize_angle_range, sw_direction, sw_tag
+from defect_angles import format_defect_record, normalize_angle_range, sw_direction, sw_tag
 from geometry_mode import DENSITY_LAYOUTS, density_suffix, geometry_mode, sw_layout, uses_density_only_5775
 
 
@@ -39,7 +39,10 @@ def multi_defects_ele(tube, coords, type_list, seed=None, SW_direct="random"):
         elif defect_type == "DV":
             new_tube = defects.CNT_DV(new_tube, current_index)
         elif defect_type == "5775":
-            sw_record = defects.select_sw_bond(new_tube, current_index, SW_direct, sw_rng)
+            sw_record = defects.select_sw_bond(
+                new_tube, current_index, SW_direct, sw_rng,
+                classify_random=set(type_list) == {"5775"},
+            )
             new_tube = defects.add_57(new_tube, current_index, sw_record["neighbor_index"])
         else:
             raise ValueError(f"未知缺陷类型: {defect_type}")
@@ -56,7 +59,8 @@ def multi_defects_ele(tube, coords, type_list, seed=None, SW_direct="random"):
     return new_tube, defect_log
 
 
-def apply_5775_at_anchors(tube, coords, indices, seed, SW_direct="random"):
+def apply_5775_at_anchors(tube, coords, indices, seed, SW_direct="random", *,
+                          classify_random=False):
     if not indices:
         return tube.copy(), []
 
@@ -66,7 +70,8 @@ def apply_5775_at_anchors(tube, coords, indices, seed, SW_direct="random"):
     result = tube
     defect_log = []
     for row, (center, (theta, z)) in enumerate(zip(indices, coords)):
-        choice = defects.select_sw_bond(tube, center, SW_direct, rng)
+        choice = defects.select_sw_bond(tube, center, SW_direct, rng,
+                                        classify_random=classify_random)
         partner = choice["neighbor_index"]
         arc = cnt_geometry.R0 * cnt_geometry.wrap_to_pi(
             cyl["theta"][partner - 1] - cyl["theta"][center - 1])
@@ -480,6 +485,7 @@ def main():
         L.info(f"5775 布点 SW_layout: {placement}")
         tube_multi_defects, defect_log = apply_5775_at_anchors(
             tube, defects_coord_ind, pristine_indices, seed, SW_direct=direction,
+            classify_random=placement == "random",
         )
     else:
         tube_multi_defects, defect_log = multi_defects_ele(
@@ -488,13 +494,7 @@ def main():
 
     L.info("实际生成缺陷记录：")
     for item in defect_log:
-        L.info(
-            f"  #{item['no']:02d} "
-            f"type={item['type']:>4s}, "
-            f"index={item['index_when_created']:5d}, "
-            f"theta={item['theta']: .6f}, "
-            f"z={item['z']: .6f}"
-        )
+        L.info(format_defect_record(item))
 
     type_name = "_".join(type_list) + sw_tag(direction, layout="random" if layout else placement)
     folder_name = (

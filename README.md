@@ -31,6 +31,8 @@ CHIRAL_CONFIGS = [
 
 指定方向的批任务目录在 `_L` 前增加 `_SW_ax` 或 `_SW_he`，随机方向不加方向标记。多缺陷生成器在 `defects.json` 中记录 `SW_direct`，每条 5775 记录包含 `neighbor_rank`（0、1 或 2）、`neighbor_index`（从 1 开始）、`rotated_angle_deg`（旋转后夹角）和 `tilt_sign`（周向角增大为 +1，减小为 −1，轴向或垂直轴向为 0）。
 
+纯 5775 的位置和方向都随机时（`SW_layout` 和 `SW_direct` 均为 `"random"` 或均省略），每个 replica 的 `workflow.log` 和 `defects.json` 中的 `defect_log` 会逐条记录 `sw_orientation` 和 `rotated_angle_deg`。角度取自刚旋转后的 C–C 键与 Z 轴，单位为度。以该锚点三个候选键旋转后的最小角为 `ax`、最大角为 `he`，中间角归到较近的一类，两侧角差相差不超过 10⁻⁶° 时归为 `ax`。分类不改变随机选键结果。续跑时从已有记录重印，旧记录缺少分类时不补算。
+
 ### 5775 缺陷布点
 
 当 `structures=["5775"]` 时，`SW_layout` 控制锚点位置，`SW_direct` 独立控制选键。两个参数都可以在 `template`、单条配置或单次运行的 JSON 中设置，单条配置覆盖模板。
