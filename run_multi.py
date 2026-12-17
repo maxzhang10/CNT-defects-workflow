@@ -12,6 +12,7 @@ _STAGE_DIR = Path(__file__).resolve().parent / "stage"
 if str(_STAGE_DIR) not in sys.path:
     sys.path.insert(0, str(_STAGE_DIR))
 import logkit as L
+import random_seeds
 from slurm_utils import SlurmQueryError, wait_for_jobs, check_flags, get_stage_state
 from negf_provenance import result_is_readable
 import cnt_geometry
@@ -557,6 +558,7 @@ def main():
     if "defect_density" in config:
         from batch_config import resolve_scattering_config
         config = resolve_scattering_config(config)
+    config = random_seeds.resolve_config(config)
 
     if args.phase == 'band_gap':
         from band_gap import run_replica
@@ -600,7 +602,14 @@ def main():
 
     delivered_config = root / "workflow_config.json"
     if args.phase == 'dpnegf' and delivered_config.is_file() and delivered_config != config_path:
-        geometry_mode(json.loads(delivered_config.read_text(encoding="utf-8")), "dpnegf")
+        delivered = json.loads(delivered_config.read_text(encoding="utf-8"))
+        geometry_mode(delivered, "dpnegf")
+        random_seeds.check_resume(config, delivered)
+    resume_inputs = args.phase in ("lammps", "all") and (root / "lammps/data.lmp").exists()
+    if resume_inputs:
+        metadata = root / "defects.json"
+        saved = json.loads(metadata.read_text(encoding="utf-8")) if metadata.is_file() else {}
+        random_seeds.check_resume(config, saved)
     if args.phase == 'dpnegf' and not args.dry_run:
         from split_workflow import imported_status
         status = imported_status(root)
@@ -710,9 +719,7 @@ def main():
     # ============================================================
     if not args.skip_ele:
         L.phase(1, 7, "生成缺陷几何 (eledefects)")
-        if args.phase in ('lammps', 'all') and (root / 'lammps/data.lmp').exists():
-            metadata = root / "defects.json"
-            saved = json.loads(metadata.read_text(encoding="utf-8")) if metadata.is_file() else {}
+        if resume_inputs:
             if geometry_mode(saved) != geometry_mode(config):
                 raise ValueError(f"已有 LAMMPS 结构的 geometry_mode 与配置不符: {root}")
             if saved.get("SW_direct", "random") != direction:

@@ -13,11 +13,8 @@ CLI 只保留纯运行时开关（scheduler / max-parallel / skip-conductance）
 （CLI --max-parallel 显式指定时优先）；它是运行时参数，不进
 template / configs，不参与 provenance hash。
 
-确定性约定：seed = base_seed + config 内的 replica 序号（按
-config × temperature 块独立计数，不跨 config 全局递增）。因此：
-- 同一物理目录的 seed 永远只由 replica 序号决定；
-- 调大任意 config 的 replicas 只追加新 replica，不影响其他任何
-  已有 replica 的 seed 与结果（P0-4 校验通过）。
+直接生成默认使用 random-v2。实际长度、缺陷数和 replica 确定后再
+派生各用途的种子，独立于任务调度顺序和 replica 总数。
 """
 
 import argparse
@@ -42,6 +39,7 @@ for _p in (_REPO_ROOT, _STAGE_DIR):
 import batch_config as bc
 import cnt_geometry
 import negf_provenance
+import random_seeds
 from defect_angles import sw_direction, sw_tag
 from geometry_mode import (DENSITY_LAYOUTS, density_suffix, read_sw_layout, sw_layout,
                            sw_layout_fields, uses_density_only_5775)
@@ -122,14 +120,6 @@ def build_tasks(batch, base_root):
     template = batch["template"]
     tasks = []
     used_roots = {}
-
-    # seed 索引按 (config, temperature) 块内独立计数，不全局递增。
-    # 这样调大列表靠前 config 的 replicas，不会平移靠后 config 的 seed；
-    # 同一物理目录的 seed 永远只由 replica 序号决定。
-    # 副作用：不同 config 之间 seed 数值会重复（如都是 base+1..base+N），
-    # 但 seed 只驱动各自几何上的缺陷采样，不构成全局身份，无影响。
-    block_index = 0
-    prev_block_key = None
 
     for cfg in batch["configs"]:
         # 能量网格（energy_grid）完全沿用 input.json 模板默认值，
@@ -212,14 +202,7 @@ def build_tasks(batch, base_root):
             folder_name += density_suffix(cfg.get("defect_layout"), target_density,
                                           batch.get("geometry_mode") == "scattering_only")
 
-            # 每个 replica 使用独立的缺陷结构 seed，
-            # 实现缺陷位置的随机采样。
-            block_key = (id(cfg), temperature)
-            if block_key != prev_block_key:
-                block_index = 0
-                prev_block_key = block_key
             for replica in range(1, replicas + 1):
-                block_index += 1
                 if defect_count_mode == "balanced_count":
                     n_defects = bc.balanced_defect_count(
                         expected_defects, replica
@@ -227,10 +210,7 @@ def build_tasks(batch, base_root):
                 else:
                     n_defects = n_defects_same
                 actual_density = n_defects / actual_length
-                # structure_seed: 控制缺陷位置和类型，每个 replica 独立
-                structure_seed = batch["base_structure_seed"] + block_index
-                # lammps_seed: 控制 LAMMPS 热运动轨迹，每个 replica 独立
-                lammps_seed = batch["base_lammps_seed"] + block_index
+                lammps_seed = batch["base_lammps_seed"] + replica
 
                 # 目录层级：
                 # data_root/温度/手性/缺陷配置/replica_XXX
@@ -276,7 +256,7 @@ def build_tasks(batch, base_root):
 
                 used_roots[root_key] = task_id
 
-                tasks.append({
+                task = {
                     "task_id": task_id,
                     "config_name": config_name,
                     "temperature": int(temperature),
@@ -313,7 +293,6 @@ def build_tasks(batch, base_root):
                     "N_uc": int(N_uc),
                     "l_PL": int(l_PL),
                     "length": int(length),
-                    "seed": structure_seed,
                     "lammps_seed": lammps_seed,
                     "save_self_energy": cfg.get(
                         "save_self_energy", template["save_self_energy"]
@@ -332,7 +311,11 @@ def build_tasks(batch, base_root):
                         ele_T=ele_T,
                     ),
                     "conductance_mode": bc.conductance_mode_for_chirality(m, n),
-                })
+                }
+                task.update(random_seeds.task_seeds(
+                    task, batch["base_structure_seed"],
+                    batch.get("seed_scheme", random_seeds.SEED_SCHEME)))
+                tasks.append(task)
 
     return tasks
 
@@ -457,7 +440,7 @@ def make_task_config(task, batch):
         "structures": task["structures"],
         "data_root": str(task["data_root"]),
         "structure_root": str(task["run_root"]),
-        "seed": task["seed"],
+        **random_seeds.seed_fields(task),
         "lammps_seed": task["lammps_seed"],
         "lammps_replica": task["replica"],
         "lammps_repeats": task["replicas"],
@@ -578,10 +561,16 @@ def check_provenance(run_root, new_hash):
         )
 
 
-def matches_saved_config(saved, config):
+def matches_saved_config(saved, config, *, allow_extension=False):
     # Older resolved workflows encoded SW_line=True only via their layout.
     if uses_density_only_5775(saved) and saved["defect_layout"] == "equidistant":
         saved = {"SW_line": True, **saved}
+    # An unpublished replica may be reused when only the ensemble grew.
+    # Published transfer manifests still require exact, immutable configs.
+    if (allow_extension and config.get("structure_mode") != "assemble"
+            and 0 < saved.get("lammps_repeats", 0) < config["lammps_repeats"]):
+        aggregate = ("lammps_repeats", "ensemble_total_defects", "ensemble_actual_density_A_inv")
+        saved = {**saved, **{key: config[key] for key in aggregate}}
     return saved == config
 
 
@@ -605,7 +594,7 @@ def run_single_task(
             raise ValueError(f"Existing LAMMPS inputs have no saved configuration: {run_root}")
         if phase in ("lammps", "all") and (run_root / "workflow_config.json").exists():
             saved = json.loads((run_root / "workflow_config.json").read_text(encoding="utf-8"))
-            if not matches_saved_config(saved, config):
+            if not matches_saved_config(saved, config, allow_extension=True):
                 raise ValueError(f"Existing LAMMPS configuration changed: {run_root}")
         if phase == "all" and batch.get("structure_mode") == "assemble" and run_root.exists() and any(run_root.iterdir()):
             raise FileExistsError(f"assembly output already exists; refusing to overwrite: {run_root}")

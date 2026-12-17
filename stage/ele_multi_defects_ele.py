@@ -11,14 +11,17 @@ import defects
 import exporters
 import lammps_io
 import logkit as L
+import random_seeds
 from defect_angles import format_defect_record, normalize_angle_range, sw_direction, sw_tag
 from geometry_mode import DENSITY_LAYOUTS, density_suffix, geometry_mode, sw_layout, uses_density_only_5775
 
 
-def multi_defects_ele(tube, coords, type_list, seed=None, SW_direct="random"):
+def multi_defects_ele(tube, coords, type_list, seed=None, SW_direct="random", *,
+                      orientation_seed=None):
     rng = np.random.default_rng(seed)
-    # Sampling an SW bond must not change subsequent defect types.
-    sw_rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(1)[0])
+    if orientation_seed is None:  # Legacy child stream.
+        orientation_seed = np.random.SeedSequence(seed).spawn(1)[0]
+    sw_rng = np.random.default_rng(orientation_seed)
 
     new_tube = tube.copy()
     defect_log = []
@@ -214,7 +217,8 @@ def far_enough_from_existing(candidate, existing_coords, min_sep, axial_period=N
 
 
 def equidistant_defect_coords(tube, count, length, angle_range, edge_margin, min_sep, seed,
-                              *, z_start=0.0, periodic_z=True, randomize_theta=False):
+                              *, z_start=0.0, periodic_z=True, randomize_theta=False,
+                              azimuth_seed=None):
     """Find the line anchors, optionally resampling within their actual Z layers."""
     if count == 0:
         return [], []
@@ -271,7 +275,9 @@ def equidistant_defect_coords(tube, count, length, angle_range, edge_margin, min
         raise ValueError(f"无法在 {count} 个等分点附近以至少 {min_sep} Å 的间距放置缺陷")
     if randomize_theta:
         # Use a separate stream so changing the azimuth cannot change SW bond draws.
-        rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(1)[0])
+        if azimuth_seed is None:
+            azimuth_seed = np.random.SeedSequence(seed).spawn(1)[0]
+        rng = np.random.default_rng(azimuth_seed)
         locked = 0
         for row in rng.permutation(count):
             anchor = best_indices[row]
@@ -361,6 +367,7 @@ def main():
     if config.get("structure_mode") == "assemble":
         main_assemble(config)
         return
+    config = random_seeds.resolve_config(config)
     direction = sw_direction(config)
 
     # lammps_mode: "md"（缺省，热弛豫 MD）或 "opt"（纯几何优化）。
@@ -392,7 +399,7 @@ def main():
     l_def = int(config["l_def"])
     md_steps = int(config.get("md_steps", 40000))
 
-    # seed：控制缺陷位置和缺陷类型。
+    # v2 的 seed 是位置种子。旧配置沿用原先的位置、类型及朝向取样路径。
     # lammps_seed：只控制这一条 LAMMPS 热运动轨迹（opt 模式忽略）。
     seed = int(config.get("seed", 20260705))
     lammps_seed = int(config.get("lammps_seed", 0)) or None
@@ -445,6 +452,7 @@ def main():
             tube, N, l_def * T, angle_range, edge_margin, min_defect_sep, seed,
             z_start=z_start, periodic_z=scattering_only,
             randomize_theta=placement == "z_uniform",
+            azimuth_seed=config.get("azimuth_seed"),
         )
     else:
         defects_coord_ind, pristine_indices = generate_defect_coords(
@@ -461,7 +469,12 @@ def main():
     L.info(f"散射区长度: {l_def * T:.2f} Å")
     L.info(f"线密度: {density:.4f} 缺陷/Å")
     L.info(f"二维柱面最小间距: {min_defect_sep:.2f} Å")
-    L.info(f"缺陷结构 seed: {seed}")
+    if config.get("seed_scheme") == random_seeds.SEED_SCHEME:
+        L.info(f"缺陷结构 {config['seed_scheme']} base_structure_seed={config['base_structure_seed']}")
+        for key in random_seeds.STREAM_KEYS:
+            L.info(f"  {key}={config[key]}")
+    else:
+        L.info(f"缺陷结构 seed: {seed}")
     if lammps_mode == "md":
         L.info(f"LAMMPS seed: {lammps_seed}")
     else:
@@ -484,12 +497,14 @@ def main():
     if placement != "random" or uses_density_only_5775(config):
         L.info(f"5775 布点 SW_layout: {placement}")
         tube_multi_defects, defect_log = apply_5775_at_anchors(
-            tube, defects_coord_ind, pristine_indices, seed, SW_direct=direction,
+            tube, defects_coord_ind, pristine_indices, config.get("orientation_seed", seed),
+            SW_direct=direction,
             classify_random=placement == "random",
         )
     else:
         tube_multi_defects, defect_log = multi_defects_ele(
-            tube, defects_coord_ind, type_list, seed=seed, SW_direct=direction,
+            tube, defects_coord_ind, type_list, seed=config.get("defect_type_seed", seed),
+            SW_direct=direction, orientation_seed=config.get("orientation_seed"),
         )
 
     L.info("实际生成缺陷记录：")
@@ -546,7 +561,7 @@ def main():
     # 后续统计无法从持久化元数据判断每个 replica 的真实类型和位置。
     defects_meta = {
         "defect_angle_range_deg": normalize_angle_range(config.get("defect_angle_range_deg", [0, 360])),
-        "seed": seed,
+        **random_seeds.seed_fields(config),
         "type_list": type_list,
         "defect_log": defect_log,
         "folder_name": folder_name,

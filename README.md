@@ -263,6 +263,25 @@ python batch_generate.py --config batch.py --pool-status
 - 两个 base seed 分别控制缺陷结构和 LAMMPS 轨迹。相同配置的 replica 序号会得到稳定的 seed；
 - `self_energy_cache.save_path` 支持 `{m}`、`{n}`、`{chirality}`、`{data_root}` 占位符。若多个 replica 共享自能，建议使用包含 `{data_root}` 的路径。
 
+### 直接生成缺陷的随机种子
+
+新批次默认使用 `seed_scheme = "random-v2"`，适用于带电极和纯散射区的 5775、MVH、DV 及混合缺陷。可在 `batch.py` 或 `batch.json` 顶层指定方案。拼装任务仍使用 `assemble-v2`。
+
+先确定实际缺陷区长度 `l_def`（UC 数，不含电极和缓冲区）及该 replica 的实际 `N_defects`，再用 SHA-256 从版本、`base_structure_seed`、手性、实际长度、实际缺陷数、`structures` 列表、replica 编号和用途派生种子。保留列表顺序和重复项以匹配类型抽样。`balanced_count` 和仅给密度的自动定长任务还纳入目标密度。定长 `same_count` 与显式填写相同实际缺陷数等价。
+
+| 字段 | 用途 |
+| --- | --- |
+| `placement_seed` | 位置或等分锚点选择，原有 `seed` 字段记录同一值 |
+| `defect_type_seed` | 混合缺陷的类型抽取 |
+| `orientation_seed` | 随机 SW 近邻键选择 |
+| `azimuth_seed` | `z_uniform` 在既定 Z 层内重新抽取周向位置 |
+
+任务排序、并发数、replica 总数和温度不参与派生。改变 `SW_direct` 可在相同初始锚点上比较方向，`line` 和 `z_uniform` 仍共用原始 Z 层。普通批次的 LAMMPS 种子仍为 `base_lammps_seed + replica`。独立脚本 `self_energy_generate.py` 的 v2 也按 replica 编号分配 LAMMPS 种子。
+
+批任务在 `workflow_config.json` 和 `defects.json` 中记录方案、基础种子和各用途的整数种子，并将其纳入 NEGF provenance。重建时使用完整的 `workflow_config.json`。手写单次工作流可以指定 `seed_scheme="random-v2"`、`base_structure_seed` 和 `replica`（缺省 0，批任务从 1 开始）。未标版本的单次工作流沿用旧 `seed`。
+
+**续跑旧批次**时在批配置顶层设置 `seed_scheme = "legacy"`，恢复 `base_structure_seed + replica`、原来的抽样顺序和旧配置哈希。独立自能脚本使用 `SEED_SCHEME = "legacy"` 恢复原全局任务序号。切换方案请使用新的 `data_root`，管线拒绝复用种子方案不匹配的结构。已发布的交付清单和 GPU pool 仍要求原配置保持不变。
+
 ### 使用结构优化后的 UC
 
 批配置的 `template` 或单个 `configs` 项可以设置 `"uc_file": "uc_library/{chirality}/POSCAR"`（也支持 `{m}`、`{n}`）。路径相对批配置文件解析；未设置时继续由 ASE 生成 UC。文件须是单个、纯碳 CNT 原胞的 VASP5 POSCAR（元素行为 `C`）：CNT 轴沿正 z，轴向晶格向量不得倾斜，原子数应与所选手性的一 UC 一致；z 方向必须是实际周期，不能包含真空层。工作流从文件读取原子坐标和轴向晶格常数，统一用于扩胞、目标长度与密度换算、PL 划分以及电极原子范围。启动批次时会记录文件 SHA-256，运行期间若文件内容被改动则报错；外部 UC 的配置目录会带有哈希后缀，避免与 ASE 结构或其他 UC 混合。

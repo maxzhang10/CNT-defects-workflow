@@ -131,10 +131,8 @@ batch.py —— 配置项多、需要循环/变量/条件时使用（同名变�
 确定性约定
 ----------
 任务枚举顺序固定为 configs 顺序 × temperatures 顺序 × replica 序号。
-seed = base_seed + config 内 replica 序号，同一物理目录（由
-chirality/l_def/N_defects/structures/密度/温度决定）的 replica 序号
-固定，与 replicas 总数无关：调大某个 config 的 replicas 只会追加新
-replica，不影响已有 replica 的 seed 与目录。
+直接生成默认按 random-v2 派生各用途的种子。顶层 seed_scheme="legacy"
+可恢复 base_structure_seed + replica。两种方案均不依赖 replicas 总数。
 """
 
 from __future__ import annotations
@@ -146,6 +144,7 @@ from pathlib import Path
 
 from uc_source import read_poscar_metadata
 import assemble
+import random_seeds
 from defect_angles import normalize_angle_range, normalize_sw_direct
 from geometry_mode import DENSITY_LAYOUTS, density_layout, geometry_mode, read_sw_layout
 from negf_settings import normalize_e_fermi
@@ -630,6 +629,7 @@ _BATCH_PY_KEYS = (
     "lammps_mode",
     "lammps_device",
     "base_structure_seed",
+    "seed_scheme",
     "base_lammps_seed",
     "data_root",
     "max_parallel",
@@ -841,6 +841,7 @@ def _validate_batch(raw, path):
           "temperatures": [int, ...],
           "lammps_mode": "md"|"opt",
           "base_structure_seed": int,
+          "seed_scheme": "random-v2"|"legacy",  # 仅直接生成模式
           "base_lammps_seed": int,
           "data_root": Path,          # 已解析为绝对路径
           "max_parallel": int | None, # 并发上限；None = 未配置，用 CLI/默认值
@@ -939,11 +940,17 @@ def _validate_batch(raw, path):
     structure_mode = raw.get("structure_mode", "defects")
     if structure_mode not in ("defects", "assemble"):
         _fail(path, "structure_mode must be 'defects' or 'assemble'")
+    seed_options = {}
     if structure_mode == "assemble":
         if template.get("uc_file") is not None:
             _fail(path, "assembly mode cannot use template.uc_file")
         configs = [validate_assemble_entry(entry, i, path, template) for i, entry in enumerate(configs_raw)]
     else:
+        default_scheme = template.pop("seed_scheme", random_seeds.SEED_SCHEME)
+        scheme = raw.get("seed_scheme", default_scheme)
+        if scheme not in (random_seeds.SEED_SCHEME, random_seeds.LEGACY):
+            _fail(path, "seed_scheme 必须为 random-v2 或 legacy")
+        seed_options["seed_scheme"] = scheme
         configs = [
             validate_config_entry(
                 entry, i, path,
@@ -955,6 +962,7 @@ def _validate_batch(raw, path):
 
     return {
         "structure_mode": structure_mode,
+        **seed_options,
         "geometry_mode": mode,
         "template": template,
         "temperatures": list(temperatures),

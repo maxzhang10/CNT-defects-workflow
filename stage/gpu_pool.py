@@ -240,6 +240,13 @@ def submit(args, batch, tasks, workflow_dir, config_path):
             else:
                 for task in tasks:
                     if state["tasks"][task["task_id"]]["status"] == "done":
+                        # The same batch file may now resolve to a newer seed scheme.
+                        if batch.get("structure_mode") != "assemble":
+                            import batch_generate as bg
+                            saved = json.loads((Path(task["run_root"]) / "workflow_config.json")
+                                               .read_text(encoding="utf-8"))
+                            if not bg.matches_saved_config(saved, bg.make_task_config(task, batch)):
+                                raise ValueError(f"Completed workflow configuration changed: {task['run_root']}")
                         _validate_dpnegf_result(task)
             for task_id, entry in state["tasks"].items():
                 if task_id in published:

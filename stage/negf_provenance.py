@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from defect_angles import normalize_angle_range, sw_direction
 from geometry_mode import sw_layout, sw_layout_fields
+import random_seeds
 
 
 # 影响 negf.out.pth 的 workflow_config 参数：
@@ -93,6 +94,13 @@ def compute_negf_config_hash(config: Mapping[str, Any]) -> str:
     ef = config.get("e_fermi")
     subset["e_fermi"] = None if ef is None else float(ef)
     if config.get("structure_mode") != "assemble":
+        if config.get("seed_scheme") == random_seeds.SEED_SCHEME:
+            # Standalone v2 configs can specify just a base seed and replica.
+            if not all(key in config for key in random_seeds.STREAM_KEYS):
+                config = random_seeds.resolve_config(config)
+            subset.update(random_seeds.seed_fields(config))
+        elif config.get("seed_scheme") == random_seeds.LEGACY:
+            subset.pop("seed_scheme", None)
         direction = sw_direction(config)
         if direction != "random":
             subset["SW_direct"] = direction

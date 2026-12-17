@@ -34,9 +34,8 @@ TEMPERATURES = [300]
 # 可由命令行 --lammps-repeats 覆盖。
 DEFAULT_LAMMPS_REPEATS =1
 
-# 两类随机种子分开管理：
-# seed 控制缺陷结构；同一物理配置的多个 replica 共用同一个 seed。
-# lammps_seed 控制热运动轨迹；每个 replica 使用不同的 seed。
+# 直接生成与 batch_generate 共用种子方案，旧任务可改为 "legacy"。
+SEED_SCHEME = "random-v2"
 BASE_STRUCTURE_SEED = 20260705
 BASE_LAMMPS_SEED = 23456789
 
@@ -135,6 +134,7 @@ def build_tasks(
 
     # stage 目录已由 load_cnt_geometry 加入 sys.path。
     import batch_config as bc
+    import random_seeds
     from defect_angles import sw_direction, sw_tag
     from geometry_mode import density_suffix, read_sw_layout, sw_layout, sw_layout_fields
 
@@ -322,10 +322,9 @@ def build_tasks(
                 else:
                     n_defects = n_defects_same
                 actual_density = n_defects / actual_length
-                # structure_seed: 控制缺陷位置和类型，每个 replica 独立
-                structure_seed = BASE_STRUCTURE_SEED + task_index
-                # lammps_seed: 控制 LAMMPS 热运动轨迹，每个 replica 独立
-                lammps_seed = BASE_LAMMPS_SEED + task_index
+                # 旧脚本按全局任务序号编号，v2 与普通批入口按 replica 对齐。
+                lammps_seed = BASE_LAMMPS_SEED + (
+                    task_index if SEED_SCHEME == random_seeds.LEGACY else replica)
 
                 # 目录层级：
                 # data_root/温度/手性/缺陷配置/replica_XXX
@@ -364,7 +363,7 @@ def build_tasks(
 
                 used_roots[root_key] = task_id
 
-                tasks.append({
+                task = {
                     "task_id": task_id,
                     "temperature": int(temperature),
                     "m": m,
@@ -396,13 +395,15 @@ def build_tasks(
                     "N_uc": int(N_uc),
                     "l_PL": int(l_PL),
                     "length": int(length),
-                    "seed": structure_seed,
                     "lammps_seed": lammps_seed,
                     "save_self_energy": save_self_energy,
                     "self_energy_cache": se_cache,
                     "conductance_mode": conductance_mode,
                     "ele_T": ele_T,
-                })
+                }
+                task.update(random_seeds.task_seeds(
+                    task, BASE_STRUCTURE_SEED, SEED_SCHEME, legacy_index=task_index))
+                tasks.append(task)
 
     return tasks
 
@@ -414,6 +415,7 @@ def make_task_config(task):
     data_root 保留整个批次的数据根目录；
     structure_root 和 run_multi.py 的 --root 都指向具体 replica 目录。
     """
+    import random_seeds
     from geometry_mode import sw_layout, sw_layout_fields
 
     config = copy.deepcopy(TEMPLATE)
@@ -455,7 +457,7 @@ def make_task_config(task):
         "structures": task["structures"],
         "data_root": str(task["data_root"]),
         "structure_root": str(task["run_root"]),
-        "seed": task["seed"],
+        **random_seeds.seed_fields(task),
         "lammps_seed": task["lammps_seed"],
         "lammps_replica": task["replica"],
         "lammps_repeats": task["lammps_repeats"],
@@ -587,6 +589,12 @@ def run_single_task(
             sys.path.insert(0, str(stage_dir))
         negf_provenance = importlib.import_module("negf_provenance")
         new_hash = negf_provenance.compute_negf_config_hash(config)
+
+        if (run_root / "lammps/data.lmp").is_file():
+            import random_seeds
+            metadata = run_root / "defects.json"
+            saved = json.loads(metadata.read_text(encoding="utf-8")) if metadata.is_file() else {}
+            random_seeds.check_resume(config, saved)
 
         if run_root.is_dir():
             mismatches = []

@@ -33,16 +33,17 @@ def generate(monkeypatch, config):
             read(root / "lammps/POSCAR"))
 
 
+@pytest.mark.parametrize("scheme", ["legacy", "random-v2"])
 @pytest.mark.parametrize("m,n,auto,mode", [
     (16, 0, False, "with_electrodes"),
     (17, 0, True, "with_electrodes"),
     (8, 2, False, "with_electrodes"),
     (8, 2, False, "scattering_only"),
 ])
-def test_fully_random_sw_replica_log(tmp_path, monkeypatch, capsys, m, n, auto, mode):
+def test_fully_random_sw_replica_log(tmp_path, monkeypatch, capsys, m, n, auto, mode, scheme):
     size = dict(defect_density=0.18) if auto else dict(l_def=12, N_defects=8 if n else 4)
     entry = dict(m=m, n=n, structures=["5775"], replicas=1, **size)
-    raw = dict(temperatures=[300], base_structure_seed=41, geometry_mode=mode,
+    raw = dict(temperatures=[300], base_structure_seed=41, geometry_mode=mode, seed_scheme=scheme,
                template=dict(md_steps=0, buffer_pl=2), configs=[entry])
     batch = batch_config._validate_batch(raw, tmp_path / "batch.py")
     task, = batch_generate.build_tasks(batch, tmp_path)
@@ -51,7 +52,10 @@ def test_fully_random_sw_replica_log(tmp_path, monkeypatch, capsys, m, n, auto, 
     assert meta["SW_direct"] == meta["SW_layout"] == "random"
     records = meta["defect_log"]
     assert len(records) == config["N_defects"] > 1
-    rng = np.random.default_rng(42 if auto else np.random.SeedSequence(42).spawn(1)[0])
+    if scheme == "legacy":
+        rng = np.random.default_rng(42 if auto else np.random.SeedSequence(42).spawn(1)[0])
+    else:
+        rng = np.random.default_rng(config["orientation_seed"])
     assert [r["neighbor_rank"] for r in records] == rng.integers(3, size=len(records)).tolist()
 
     def logged_bonds():
@@ -152,7 +156,8 @@ def test_electrode_density_only_single_and_batch_match(tmp_path, monkeypatch, li
         targets = start + length * np.arange(1, cfg["N_defects"] + 1) / (cfg["N_defects"] + 1)
         np.testing.assert_allclose(expected["target_z_angstrom"], targets)
     single = dict(entry, chirality=[16, 2], temperature=300, r_max=6.5, lammps_seed=1,
-                  md_steps=0, seed=cfg["seed"], structure_root=str(tmp_path / "single"))
+                  md_steps=0, seed_scheme="random-v2", base_structure_seed=batch["base_structure_seed"],
+                  replica=1, structure_root=str(tmp_path / "single"))
     meta, result = generate(monkeypatch, single)
     assert meta == expected
     np.testing.assert_allclose(result.positions, atoms.positions)
@@ -258,12 +263,13 @@ def test_fixed_line_scope_and_resume(tmp_path, monkeypatch):
         run_multi.main()
 
 
+@pytest.mark.parametrize("scheme,base", [("legacy", 41), ("random-v2", 42)])
 @pytest.mark.parametrize("mode", ["with_electrodes", "scattering_only"])
 @pytest.mark.parametrize("auto", [False, True])
-def test_z_uniform_preserves_actual_line_layers(tmp_path, monkeypatch, mode, auto):
+def test_z_uniform_preserves_actual_line_layers(tmp_path, monkeypatch, mode, auto, scheme, base):
     size = dict(defect_density=0.18) if auto else dict(l_def=12, N_defects=4)
     entry = dict(m=16, n=2 if auto else 0, structures=["5775"], replicas=1, **size)
-    raw = dict(geometry_mode=mode, temperatures=[300], base_structure_seed=41,
+    raw = dict(geometry_mode=mode, temperatures=[300], base_structure_seed=base, seed_scheme=scheme,
                template=dict(md_steps=0, SW_layout="z_uniform", SW_direct="ax"),
                configs=[dict(entry, SW_line=True), entry, dict(entry, SW_layout="random")])
     batch = batch_config._validate_batch(raw, tmp_path / "batch.py")
