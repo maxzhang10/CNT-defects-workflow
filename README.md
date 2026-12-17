@@ -31,7 +31,7 @@ CHIRAL_CONFIGS = [
 
 指定方向的批任务目录在 `_L` 前增加 `_SW_ax` 或 `_SW_he`，随机方向不加方向标记。多缺陷生成器在 `defects.json` 中记录 `SW_direct`，每条 5775 记录包含 `neighbor_rank`（0、1 或 2）、`neighbor_index`（从 1 开始）、`rotated_angle_deg`（旋转后夹角）和 `tilt_sign`（周向角增大为 +1，减小为 −1，轴向或垂直轴向为 0）。
 
-纯 5775 的位置和方向都随机时（`SW_layout` 和 `SW_direct` 均为 `"random"` 或均省略），每个 replica 的 `workflow.log` 和 `defects.json` 中的 `defect_log` 会逐条记录 `sw_orientation` 和 `rotated_angle_deg`。角度取自刚旋转后的 C–C 键与 Z 轴，单位为度。以该锚点三个候选键旋转后的最小角为 `ax`、最大角为 `he`，中间角归到较近的一类，两侧角差相差不超过 10⁻⁶° 时归为 `ax`。分类不改变随机选键结果。续跑时从已有记录重印，旧记录缺少分类时不补算。
+纯 5775 的位置和方向都随机时（`SW_layout` 和 `SW_direct` 均为 `"random"` 或均省略），每个 replica 的 `workflow.log` 和 `defects.json` 中的 `defect_log` 会逐条记录 `sw_orientation` 和 `rotated_angle_deg`。角度取自刚旋转后的 C–C 键与 Z 轴，单位为度。对同一锚点的三个候选键，旋转后的最小角记为 `ax`，最大角记为 `he`，与两个极值都相差超过 10⁻⁶° 的角记为 `mid`。只有两种不同夹角时不会出现 `mid`。`mid` 仅用于输出分类，不改变随机选键。续跑时沿用已保存的分类，不重新判定旧记录。
 
 ### 5775 缺陷布点
 

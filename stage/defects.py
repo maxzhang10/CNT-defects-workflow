@@ -138,19 +138,23 @@ def select_sw_bond(tube, center, SW_direct="random", rng=None, neighbor_rank=Non
                                rotated_angle_deg=angle, tilt_sign=tilt))
     if len(candidates) == 1:
         return candidates[0]
+    angle_tol_deg = 1e-6
     if mode == "random":
         # Keep the sampled bond, including either tilt of a symmetry-related pair.
-        # For a third distinct angle, use the closer of the local ax/he extrema.
         selected = candidates[neighbor_rank]
         angles = [c["rotated_angle_deg"] for c in candidates]
         angle = selected["rotated_angle_deg"]
-        ax_distance, he_distance = angle - min(angles), max(angles) - angle
-        selected["sw_orientation"] = "ax" if ax_distance <= he_distance + 1e-6 else "he"
+        if angle - min(angles) <= angle_tol_deg:
+            selected["sw_orientation"] = "ax"
+        elif max(angles) - angle <= angle_tol_deg:
+            selected["sw_orientation"] = "he"
+        else:
+            selected["sw_orientation"] = "mid"
         return selected
     extremum = min if mode == "ax" else max
     target = extremum(c["rotated_angle_deg"] for c in candidates)
     # Allow for roundoff when symmetry gives two equal and opposite tilts.
-    tied = [c for c in candidates if abs(c["rotated_angle_deg"] - target) <= 1e-6]
+    tied = [c for c in candidates if abs(c["rotated_angle_deg"] - target) <= angle_tol_deg]
     return max(tied, key=lambda c: c["tilt_sign"])
 
  #构造 divacancy：删除 index1 (1-based) 和它的第 neighbor_rank 个最近邻

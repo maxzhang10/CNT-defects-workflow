@@ -33,11 +33,16 @@ def generate(monkeypatch, config):
             read(root / "lammps/POSCAR"))
 
 
-@pytest.mark.parametrize("m,auto", [(16, False), (17, True)])
-def test_fully_random_sw_replica_log(tmp_path, monkeypatch, capsys, m, auto):
-    size = dict(defect_density=0.18) if auto else dict(l_def=12, N_defects=4)
-    entry = dict(m=m, n=0, structures=["5775"], replicas=1, **size)
-    raw = dict(temperatures=[300], base_structure_seed=41,
+@pytest.mark.parametrize("m,n,auto,mode", [
+    (16, 0, False, "with_electrodes"),
+    (17, 0, True, "with_electrodes"),
+    (8, 2, False, "with_electrodes"),
+    (8, 2, False, "scattering_only"),
+])
+def test_fully_random_sw_replica_log(tmp_path, monkeypatch, capsys, m, n, auto, mode):
+    size = dict(defect_density=0.18) if auto else dict(l_def=12, N_defects=8 if n else 4)
+    entry = dict(m=m, n=n, structures=["5775"], replicas=1, **size)
+    raw = dict(temperatures=[300], base_structure_seed=41, geometry_mode=mode,
                template=dict(md_steps=0, buffer_pl=2), configs=[entry])
     batch = batch_config._validate_batch(raw, tmp_path / "batch.py")
     task, = batch_generate.build_tasks(batch, tmp_path)
@@ -55,12 +60,17 @@ def test_fully_random_sw_replica_log(tmp_path, monkeypatch, capsys, m, auto):
 
     lines = logged_bonds()
     assert len(lines) == len(records)
+    if n:
+        assert {r["sw_orientation"] for r in records} == {"ax", "mid", "he"}
+    else:
+        assert all(r["sw_orientation"] != "mid" for r in records)
     for record, line in zip(records, lines):
         i, j = record["index_when_created"] - 1, record["neighbor_index"] - 1
         bond = atoms.positions[j] - atoms.positions[i]
         angle = np.degrees(np.arccos(abs(bond[2]) / np.linalg.norm(bond)))
         assert record["rotated_angle_deg"] == pytest.approx(angle, abs=1e-5)
-        expected = "ax" if angle < 31 else "he"
+        # (8,2) gives approximately 19, 41 and 79 degrees, zigzag gives 30 and 90.
+        expected = "ax" if angle < 31 else "mid" if angle < 60 else "he"
         assert record["sw_orientation"] == expected
         assert line.startswith(f"{record['no']:02d} type=5775")
         assert line.endswith(f"sw_orientation={expected}, rotated_angle_deg={record['rotated_angle_deg']:.6f}")
